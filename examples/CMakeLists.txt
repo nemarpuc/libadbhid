@@ -83,7 +83,7 @@ endif()
 # Human-observable real-device verification programs (docs/QUICKSTART.md).
 # These need an actual phone and are meant to be watched, so unlike the
 # examples above they are never registered as ctest cases.
-set(ADBHID_VERIFY_EXAMPLES keyboard touch mouse toggle all)
+set(ADBHID_VERIFY_EXAMPLES keyboard touch mouse toggle raw_leds all)
 foreach(adbhid_verify_example IN LISTS ADBHID_VERIFY_EXAMPLES)
   add_executable(adbhid_verify_${adbhid_verify_example}
       c/verify/verify_${adbhid_verify_example}.c)

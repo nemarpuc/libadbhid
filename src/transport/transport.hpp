@@ -156,6 +156,10 @@ class Device final {
                                const std::uint8_t* descriptor, std::size_t descriptor_length,
                                std::uint32_t control_timeout_ms) noexcept;
     adbhid_result unregister_hid(std::uint16_t hid_id, std::uint32_t control_timeout_ms) noexcept;
+    /* Replaces (or adds) the answer to a GET_REPORT of one Feature report on a uhid device that
+     * already exists. ADBHID_ERR_STALL when the agent refuses it (ENOSPC: 16 answers held). */
+    adbhid_result set_feature(std::uint16_t hid_id, const FeatureAnswer& answer,
+                              std::uint32_t control_timeout_ms) noexcept;
     adbhid_result acquire(std::uint16_t hid_id, std::size_t report_length, void* user,
                           Completion completion, PreparedTransfer* out) noexcept;
     /* Writes the report; the completion has been called when this returns. */
@@ -196,6 +200,8 @@ class Device final {
     void handle_frame_locked(const std::uint8_t* bytes, std::size_t length) noexcept;
     void lose_locked(adbhid_result result, std::int32_t native_status,
                      std::int32_t request) noexcept;
+    adbhid_result send_feature(std::uint8_t node, std::uint16_t hid_id, const FeatureAnswer& answer,
+                               std::uint32_t control_timeout_ms) noexcept;
     adbhid_result write_frame(std::uint8_t type, std::uint8_t node, const std::uint8_t* data,
                               std::size_t length, std::uint32_t timeout_ms) noexcept;
     adbhid_result wait_status(std::uint8_t request, std::uint8_t node, std::uint32_t timeout_ms,

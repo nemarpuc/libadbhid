@@ -14,7 +14,7 @@ Windows, and macOS hosts. Usable from C, C++, Python, C#, and Rust. MIT licensed
 over a USB cable with no USB debugging. libadbhid talks to the adb server, so it
 needs USB debugging (or wireless debugging) on the phone, and in return it works
 with the connection `adb` already has, can set the name, bus and ids of each
-device, and gets Output reports (keyboard LEDs, rumble) back from the phone. You
+device, and, with a raw descriptor of your own, gets Output reports (keyboard LEDs, rumble) back from the phone and answers its Feature requests. You
 describe each input device (ranges, bit widths, Report IDs, Usages), starting
 from initializers that fill in values that work with a current Android phone; the
 library builds a valid HID descriptor, creates the device on the phone, and keeps
@@ -174,20 +174,20 @@ The value is yours to choose, and so are the name, vendor, product and version.
 ## Profiles
 
 <!-- profile-table:start -->
-| Profile | Manifest status | Input | Output | Feature transport | Qualification |
+| Profile | Manifest status | Input reports | Output reports | Feature reports | Qualification |
 |---|---|---:|---:|---:|---|
-| Keyboard, full NKRO bitmap | conditional | yes | yes | yes | One-bit Variable field per key; target matrix still required |
-| Mouse / relative pointer | portable candidate | yes | yes | yes | Target matrix still required |
-| Toggle: Consumer Control fields | conditional | yes | yes | yes | Sparse allow-list, explicit HUT semantics, and target event evidence |
-| Toggle: System Control fields | conditional | yes | yes | yes | Explicit HUT semantics; system handling and target mapping vary |
-| Gamepad | portable candidate | yes | yes | yes | Caller-declared axes and target mappings |
-| Touchscreen, fixed MT | portable candidate | yes | yes | yes | Audited Linux commit and dated Android documentation; target matrix still required |
-| Touchpad | conditional | yes | yes | yes | Distinct Linux input property (INPUT_PROP_POINTER); Android converts contacts to mouse-source motion, gesture value-add is OEM/release dependent |
-| Pen, direct screen | portable candidate | yes | yes | yes | Invert tool transition; target matrix still required |
-| Digitizer | conditional | yes | yes | yes | Target classification and mapping evidence required |
-| Toggle: Camera keys | conditional | yes | yes | yes | HUT Camera Auto-focus/Shutter subset only |
-| Toggle: Telephony keys | conditional | yes | yes | yes | Caller allow-list and target mapping required |
-| Battery report (shown on a Keyboard) | conditional | yes | yes | yes | Second Input report inside any generated profile; Linux registers a battery only with an input device |
+| Keyboard, full NKRO bitmap | conditional | yes | no | no | One-bit Variable field per key; target matrix still required |
+| Mouse / relative pointer | portable candidate | yes | no | no | Target matrix still required |
+| Toggle: Consumer Control fields | conditional | yes | no | no | Sparse allow-list, explicit HUT semantics, and target event evidence |
+| Toggle: System Control fields | conditional | yes | no | no | Explicit HUT semantics; system handling and target mapping vary |
+| Gamepad | portable candidate | yes | no | no | Caller-declared axes and target mappings |
+| Touchscreen, fixed MT | portable candidate | yes | no | no | Audited Linux commit and dated Android documentation; target matrix still required |
+| Touchpad | conditional | yes | no | no | Distinct Linux input property (INPUT_PROP_POINTER); Android converts contacts to mouse-source motion, gesture value-add is OEM/release dependent |
+| Pen, direct screen | portable candidate | yes | no | no | Invert tool transition; target matrix still required |
+| Digitizer | conditional | yes | no | no | Target classification and mapping evidence required |
+| Toggle: Camera keys | conditional | yes | no | no | HUT Camera Auto-focus/Shutter subset only |
+| Toggle: Telephony keys | conditional | yes | no | no | Caller allow-list and target mapping required |
+| Battery report (shown on a Keyboard) | conditional | yes | no | no | Second Input report inside any generated profile; Linux registers a battery only with an input device |
 | Validated raw descriptor | unknown | yes | yes | yes | Explicit no-Android-support acknowledgement |
 <!-- profile-table:end -->
 

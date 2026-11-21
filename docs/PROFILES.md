@@ -37,10 +37,12 @@ configuration, key layout, or OEM.
 
 ## Rules shared by every profile
 
-1. **Input only.** Profiles emit Input reports only. There is no Output report
-   (for example keyboard LEDs or rumble) and no Feature response. A descriptor
-   may contain Constant Feature metadata such as Contact Count Maximum; it does
-   not add a Feature transport.
+1. **Generated profiles declare Input items only.** They have no Output report
+   (for example keyboard LEDs or rumble) and no Feature report, so nothing in
+   them is answered or received. A descriptor may contain Constant Feature
+   metadata such as Contact Count Maximum; it adds no Feature report. The
+   transport itself carries Output and Feature reports; the [Raw](#raw) profile
+   uses them with a descriptor of your own.
 2. **Report ID.** When `report_id.enabled = 1`, `report_id.value` is 1-255
    (HID 1.11 §6.2.2.7 reserves 0), the Report ID item follows the Application
    Collection and precedes the first Input item, and every report starts with
@@ -449,8 +451,24 @@ the level with `InputDevice.getBatteryState()`.
 table of accepted Input reports (`adbhid_raw_report`: a `report_id`
 (`adbhid_report_id_option`: whether it is present, and the ID) and the exact
 `wire_length`). You must set
-`acknowledges_no_android_support = 1` and `requires_output =
-requires_feature_response = 0` (else `ADBHID_ERR_UNSUPPORTED`).
+`acknowledges_no_android_support = 1` (else `ADBHID_ERR_UNSUPPORTED`).
+
+Output and Feature items are refused unless you ask for them, the way libmimusb
+does it. `requires_output = 1` accepts Output items in the descriptor and
+`requires_feature_response = 1` accepts Feature items; each flag must be 0 or 1,
+and a flag set for a descriptor that has no such item is `ADBHID_ERR_PARAM`. An
+Output or Feature report longer than 4096 bytes is `ADBHID_ERR_OVERFLOW`.
+
+- **Output.** What the phone writes (keyboard LEDs, rumble) comes back from
+  `adbhid_node_poll_output` as an `ADBHID_OUTPUT_REPORT` event. Its `report_type`
+  is the uhid report type (`adbhid_report_type`); `report_id` is the Report ID,
+  or 0 when the descriptor has none, and the bytes start with the Report ID only
+  when the descriptor has them.
+- **Feature.** `adbhid_node_set_feature_answer(node, report_id, bytes, length,
+  control_timeout_ms)` sets what the phone's `GET_REPORT` is answered with. It
+  can be called at any time while the Node is open, and a later call replaces
+  the earlier answer for that Report ID. The agent keeps 16 answers per Node.
+  A `SET_REPORT` the phone sends arrives as an `ADBHID_OUTPUT_SET_REPORT` event.
 
 The descriptor is parsed and checked (short items only, no reserved items,
 required Global/Local state present, field spans per HID 1.11 §8.4, see

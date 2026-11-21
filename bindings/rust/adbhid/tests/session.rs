@@ -87,6 +87,13 @@ fn owning_wrappers_open_send_and_release() {
             .unwrap();
         fake.wait_for("INPUT");
         assert!(keyboard.poll_output(64).unwrap().is_none());
+        // An answer can be given after the Node is open; a bad Report ID is the library's error.
+        keyboard
+            .set_feature_answer(5, &[5, 0xAA], sys::ADBHID_CONTROL_TIMEOUT_MS)
+            .unwrap();
+        assert!(keyboard
+            .set_feature_answer(256, &[0], sys::ADBHID_CONTROL_TIMEOUT_MS)
+            .is_err());
         let mouse = device
             .mouse(&Default::default(), &Identity::new("Fake Mouse"))
             .expect("mouse");

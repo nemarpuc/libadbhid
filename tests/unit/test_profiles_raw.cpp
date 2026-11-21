@@ -121,4 +121,57 @@ void test_raw_factory_bounds_before_allocation() {
     ADBHID_CHECK(spec == nullptr);
 }
 
+// A keyboard with Report ID 1: Input (modifier bits), Output (LEDs) and a vendor Feature report.
+static const std::array<std::uint8_t, 54> kKeyboardWithLeds{
+    0x05U, 0x01U, 0x09U, 0x06U, 0xA1U, 0x01U, 0x85U, 0x01U, // collection, Report ID 1
+    0x05U, 0x07U, 0x19U, 0xE0U, 0x29U, 0xE7U, 0x15U, 0x00U, 0x25U, 0x01U, 0x75U, 0x01U,
+    0x95U, 0x08U, 0x81U, 0x02U, // Input: 8 modifier bits
+    0x05U, 0x08U, 0x19U, 0x01U, 0x29U, 0x03U, 0x95U, 0x03U, 0x75U, 0x01U, 0x91U, 0x02U, // LEDs
+    0x95U, 0x01U, 0x75U, 0x05U, 0x91U, 0x01U,                                           // padding
+    0x06U, 0x00U, 0xFFU, 0x09U, 0x01U, 0x75U, 0x08U, 0x95U, 0x02U, 0xB1U, 0x02U,        // Feature
+    0xC0U};
+
+void test_raw_output_and_feature() {
+    const adbhid_raw_report input{{1U, 1U, {}}, 2U};
+    const auto check = [&](const std::uint8_t* bytes, std::size_t length, bool output,
+                           bool feature) {
+        return adb::hid::validate_raw(bytes, length, &input, 1U, nullptr, nullptr, output, feature)
+            .result;
+    };
+    const std::uint8_t* d = kKeyboardWithLeds.data();
+    const std::size_t n = kKeyboardWithLeds.size();
+    ADBHID_CHECK(check(d, n, true, true) == ADBHID_OK);
+    // Each kind has to be asked for, or the descriptor is refused.
+    ADBHID_CHECK(check(d, n, false, true) == ADBHID_ERR_UNSUPPORTED);
+    ADBHID_CHECK(check(d, n, true, false) == ADBHID_ERR_UNSUPPORTED);
+    ADBHID_CHECK(check(d, n, false, false) == ADBHID_ERR_UNSUPPORTED);
+    // A kind that is asked for but absent is refused too.
+    const std::array<std::uint8_t, 21> input_only{0x05U, 0x01U, 0x09U, 0x06U, 0xA1U, 0x01U, 0x85U,
+                                                  0x01U, 0x15U, 0x00U, 0x25U, 0x01U, 0x75U, 0x01U,
+                                                  0x95U, 0x01U, 0x09U, 0x01U, 0x81U, 0x02U, 0xC0U};
+    ADBHID_CHECK(check(input_only.data(), input_only.size(), false, false) == ADBHID_OK);
+    ADBHID_CHECK(check(input_only.data(), input_only.size(), true, false) == ADBHID_ERR_PARAM);
+    ADBHID_CHECK(check(input_only.data(), input_only.size(), false, true) == ADBHID_ERR_PARAM);
+
+    // Output and Feature items are checked like Input items: bit 7 (Volatile) is theirs alone.
+    auto volatile_output = kKeyboardWithLeds;
+    volatile_output[35] = 0x82U; // the LED item: Data, Variable, Absolute, Volatile
+    ADBHID_CHECK(check(volatile_output.data(), volatile_output.size(), true, true) == ADBHID_OK);
+    auto volatile_input = kKeyboardWithLeds;
+    volatile_input[23] = 0x82U; // the same bit on an Input item is reserved
+    ADBHID_CHECK(check(volatile_input.data(), volatile_input.size(), true, true) ==
+                 ADBHID_ERR_PARAM);
+    // A data Output item with no Usage is refused like an Input item.
+    auto no_usage = kKeyboardWithLeds;
+    no_usage[26] = 0x35U; // Usage Minimum becomes Physical Minimum
+    no_usage[28] = 0x45U; // Usage Maximum becomes Physical Maximum
+    ADBHID_CHECK(check(no_usage.data(), no_usage.size(), true, true) == ADBHID_ERR_PARAM);
+
+    // An Output or Feature report has to fit one uhid event (4096 bytes).
+    std::vector<std::uint8_t> oversized(kKeyboardWithLeds.begin(), kKeyboardWithLeds.end() - 1U);
+    // Usage 1, Report Count 4100 (Report Size is 8), Feature (Data, Variable): over 4100 bytes.
+    oversized.insert(oversized.end(), {0x09U, 0x01U, 0x96U, 0x04U, 0x10U, 0xB1U, 0x02U, 0xC0U});
+    ADBHID_CHECK(check(oversized.data(), oversized.size(), true, true) == ADBHID_ERR_OVERFLOW);
+}
+
 } // namespace profile_test

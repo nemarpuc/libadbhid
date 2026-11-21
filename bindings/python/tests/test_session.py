@@ -69,6 +69,11 @@ def main() -> int:
             mouse.button(1, True)
             mouse.submit_blocking()
             assert keyboard.poll_output() is None
+            # An answer can be given after the Node is open; bad arguments are the library's errors.
+            keyboard.set_feature_answer(5, bytes([5, 0xAA]))
+            keyboard.set_feature_answer(6)
+            error = expect(adbhid.Error, lambda: keyboard.set_feature_answer(256, b"x"))
+            assert error.code == adbhid.ADBHID_ERR_PARAM, error
             assert keyboard.raw and mouse.raw
 
         # Everything is released in reverse order, and closing twice is harmless.

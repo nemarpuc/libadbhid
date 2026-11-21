@@ -93,6 +93,8 @@ public enum UsageSemantic : int
 
 public enum OutputKind : int { Report = 1, SetReport = 2, Open = 3, Close = 4 }
 
+public enum ReportType : int { Feature = 0, Output = 1, Input = 2 }
+
 /// <summary>The details of the calling thread's last result.</summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct ErrorDetail
@@ -644,6 +646,9 @@ public static class Native
     public const int ADBHID_OUTPUT_SET_REPORT = 2;
     public const int ADBHID_OUTPUT_OPEN = 3;
     public const int ADBHID_OUTPUT_CLOSE = 4;
+    public const int ADBHID_REPORT_TYPE_FEATURE = 0;
+    public const int ADBHID_REPORT_TYPE_OUTPUT = 1;
+    public const int ADBHID_REPORT_TYPE_INPUT = 2;
 
     public static readonly IReadOnlyDictionary<string, Type> AbiStructs =
         new Dictionary<string, Type>
@@ -760,6 +765,9 @@ public static class Native
             ["ADBHID_OUTPUT_SET_REPORT"] = 2,
             ["ADBHID_OUTPUT_OPEN"] = 3,
             ["ADBHID_OUTPUT_CLOSE"] = 4,
+            ["ADBHID_REPORT_TYPE_FEATURE"] = 0,
+            ["ADBHID_REPORT_TYPE_OUTPUT"] = 1,
+            ["ADBHID_REPORT_TYPE_INPUT"] = 2,
         };
 
     /// <summary>The details of the calling thread's last result.</summary>
@@ -915,6 +923,9 @@ public static class Native
     /// <summary>Takes the oldest event the device side of the Node has produced: an Output report (LEDs, rumble), a SET_REPORT, or an open or close of the input device.</summary>
     [DllImport(Library, EntryPoint = "adbhid_node_poll_output", ExactSpelling = true, CallingConvention = Call)]
     public static extern Result NodePollOutput(nint node, nint @event, nint buffer, nuint capacity);
+    /// <summary>Sets what the phone's GET_REPORT of one Feature report is answered with, on the uhid device of the Node.</summary>
+    [DllImport(Library, EntryPoint = "adbhid_node_set_feature_answer", ExactSpelling = true, CallingConvention = Call)]
+    public static extern Result NodeSetFeatureAnswer(nint node, uint reportId, nint bytes, nuint length, uint controlTimeoutMs);
     /// <summary>What a Node sends.</summary>
     [DllImport(Library, EntryPoint = "adbhid_node_manifest", ExactSpelling = true, CallingConvention = Call)]
     public static extern Result NodeManifest(nint node, ref CapabilityManifest manifest);

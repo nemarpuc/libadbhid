@@ -200,7 +200,7 @@ next submit sends it again.
 
 ### A C ABI with C++ forwarders and generated bindings
 
-**Decision:** The binary boundary is 52 C functions with `struct_size`-prefixed option structures and opaque handles; exceptions stop at
+**Decision:** The binary boundary is 53 C functions with `struct_size`-prefixed option structures and opaque handles; exceptions stop at
 the boundary (`ADBHID_C_*_CATCH` in `src/api/support.hpp`) and the C++ runtime is linked statically. `include/adbhid.hpp` forwards every
 function under namespace `adbhid` and adds the option functions (`adbhid::device_options` and the others) and `SpecPtr` / `DiscoveryPtr`.
 `tools/bindings/generate.py` writes the Python, C# and Rust declarations from `include/adbhid.h`.

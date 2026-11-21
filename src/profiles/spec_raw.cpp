@@ -23,11 +23,15 @@ static adbhid_result adbhid_spec_create_raw_impl(const adbhid_raw_options* optio
         return ADBHID_ERR_PARAM;
     }
     *out_spec = nullptr;
-    if (options->reserved != 0U || options->acknowledges_no_android_support != 1U ||
-        options->requires_output != 0U || options->requires_feature_response != 0U) {
+    if (options->reserved != 0U || !adb::detail::valid_boolean(options->requires_output) ||
+        !adb::detail::valid_boolean(options->requires_feature_response)) {
+        set_error(ADBHID_ERR_PARAM, "raw.options",
+                  "The reserved field must be zero and every flag exactly zero or one.");
+        return ADBHID_ERR_PARAM;
+    }
+    if (options->acknowledges_no_android_support != 1U) {
         set_error(ADBHID_ERR_UNSUPPORTED, "raw.acknowledgements",
-                  "Raw input requires explicit no-support acknowledgement and no Output or "
-                  "Feature-response dependency.");
+                  "Raw input requires explicit no-support acknowledgement.");
         return ADBHID_ERR_UNSUPPORTED;
     }
     // validate_raw permits exactly the 256 possible Report IDs. Bound every
@@ -46,9 +50,10 @@ static adbhid_result adbhid_spec_create_raw_impl(const adbhid_raw_options* optio
     }
     std::vector<std::uint8_t> trailing_valid_masks(options->report_count, std::uint8_t{0xFFU});
     adb::hid::DescriptorRequirements requirements{};
-    const adb::hid::ValidationIssue validation =
-        adb::hid::validate_raw(options->descriptor, options->descriptor_length, options->reports,
-                               options->report_count, trailing_valid_masks.data(), &requirements);
+    const adb::hid::ValidationIssue validation = adb::hid::validate_raw(
+        options->descriptor, options->descriptor_length, options->reports, options->report_count,
+        trailing_valid_masks.data(), &requirements, options->requires_output == 1U,
+        options->requires_feature_response == 1U);
     if (validation.result != ADBHID_OK) {
         set_error(validation.result, validation.field, validation.reason, 0, 0, 0, 0,
                   static_cast<std::uint32_t>(validation.offset), 0);

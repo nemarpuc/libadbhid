@@ -154,6 +154,26 @@ impl NodeRef {
         result(unsafe { sys::adbhid_node_submit_blocking(self.as_ptr(), timeout_ms) })
     }
 
+    /// What the phone's GET_REPORT of one Feature report is answered with. `bytes` starts with the
+    /// Report ID when the descriptor has them. It replaces an earlier answer for the same
+    /// `report_id` and may be given at any time while the Node is open.
+    pub fn set_feature_answer(
+        self,
+        report_id: u32,
+        bytes: &[u8],
+        control_timeout_ms: u32,
+    ) -> Result<(), Error> {
+        result(unsafe {
+            sys::adbhid_node_set_feature_answer(
+                self.as_ptr(),
+                report_id,
+                bytes.as_ptr(),
+                bytes.len(),
+                control_timeout_ms,
+            )
+        })
+    }
+
     /// The oldest event the phone sent to this Node (LEDs, rumble, open, close): the event and
     /// the bytes of its report, or `None` when there is none.
     pub fn poll_output(
@@ -209,6 +229,18 @@ macro_rules! node_type {
                 capacity: usize,
             ) -> Result<Option<(sys::adbhid_output_event, Vec<u8>)>, Error> {
                 self.0.poll_output(capacity)
+            }
+
+            /// The answer to the phone's GET_REPORT of one Feature report (see
+            /// `NodeRef::set_feature_answer`).
+            pub fn set_feature_answer(
+                self,
+                report_id: u32,
+                bytes: &[u8],
+                control_timeout_ms: u32,
+            ) -> Result<(), Error> {
+                self.0
+                    .set_feature_answer(report_id, bytes, control_timeout_ms)
             }
 
             /// Sets the battery level; the Spec must have a battery report.

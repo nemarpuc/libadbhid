@@ -6,6 +6,7 @@ adbhid_verify_keyboard # a CMake target made by the foreach loop in examples/CMa
 adbhid_verify_mouse # a CMake target made by the foreach loop in examples/CMakeLists.txt
 adbhid_verify_touch # a CMake target made by the foreach loop in examples/CMakeLists.txt
 adbhid_verify_toggle # a CMake target made by the foreach loop in examples/CMakeLists.txt
+adbhid_verify_raw_leds # a CMake target made by the foreach loop in examples/CMakeLists.txt
 adbhid_verify_all # a CMake target made by the foreach loop in examples/CMakeLists.txt
 include/linux/hid.h # a Linux kernel source file, cited as the kernel path
 docs/dev/services.md # an AOSP path in packages/modules/adb, cited as that project's path

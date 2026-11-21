@@ -8,6 +8,8 @@
 
 #include "hid/validator.hpp"
 
+#include "adbhid_frames.h"
+
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -53,6 +55,8 @@ constexpr std::uint32_t kInputConstant = 0x001U;
 constexpr std::uint32_t kInputVariable = 0x002U;
 constexpr std::uint32_t kInputBufferedBytes = 0x100U;
 constexpr std::uint32_t kInputDefinedBits = 0x17FU;
+// Output and Feature items also define bit 7 (Volatile), HID 1.11 section 6.2.2.4.
+constexpr std::uint32_t kOutputDefinedBits = 0x1FFU;
 ValidationIssue issue(const adbhid_result result, const char* field, const char* reason,
                       const std::size_t offset = 0U) noexcept {
     return ValidationIssue{result, field, reason, offset};
@@ -504,6 +508,12 @@ struct RawParser {
     DescriptorRequirements requirements{};
     std::vector<Globals> global_stack;
     std::array<ParsedReport, 256> parsed{};
+    std::array<ParsedReport, 256> parsed_output{};
+    std::array<ParsedReport, 256> parsed_feature{};
+    bool allow_output{};
+    bool allow_feature{};
+    bool saw_output{};
+    bool saw_feature{};
     std::size_t collection_depth{};
     std::size_t top_level_count{};
     std::size_t current_top_level{std::numeric_limits<std::size_t>::max()};
@@ -513,9 +523,12 @@ struct RawParser {
     ValidationIssue global_item(const RawItem& item);
     ValidationIssue local_item(const RawItem& item) noexcept;
     ValidationIssue main_item(const RawItem& item) noexcept;
-    ValidationIssue input_item(const RawItem& item) noexcept;
+    ValidationIssue data_item(const RawItem& item, std::uint8_t tag) noexcept;
     ValidationIssue match_report_table(const adbhid_raw_report* reports, std::size_t report_count,
                                        std::uint8_t* trailing_valid_masks) const noexcept;
+    // An Output or Feature report travels in one uhid event, so it is at most
+    // ADBHID_FRAME_MAX_DATA.
+    ValidationIssue check_report_lengths() const noexcept;
 };
 
 ValidationIssue RawParser::global_item(const RawItem& item) {
@@ -694,28 +707,32 @@ ValidationIssue RawParser::local_item(const RawItem& item) noexcept {
     return {};
 }
 
-ValidationIssue RawParser::input_item(const RawItem& item) noexcept {
+ValidationIssue RawParser::data_item(const RawItem& item, const std::uint8_t tag) noexcept {
     const std::size_t item_offset = item.offset;
+    const char* const field = tag == kMainInput    ? "raw.input"
+                              : tag == kMainOutput ? "raw.output"
+                                                   : "raw.feature";
     if (collection_depth == 0U || globals.report_size == 0U || globals.report_count == 0U) {
-        return issue(ADBHID_ERR_PARAM, "raw.input",
-                     "Each Input item needs a collection, Report Size, and Report Count.",
+        return issue(ADBHID_ERR_PARAM, field,
+                     "Each Main data item needs a collection, Report Size, and Report Count.",
                      item_offset);
     }
     if (has_report_ids && globals.report_id == 0U) {
         return issue(ADBHID_ERR_PARAM, "raw.report_id",
                      "A descriptor using Report IDs cannot restore the implicit "
-                     "ID-zero report for Input data.",
+                     "ID-zero report for Main item data.",
                      item_offset);
     }
     if (globals.report_size > 32U) {
-        return issue(ADBHID_ERR_PARAM, "raw.input",
+        return issue(ADBHID_ERR_PARAM, field,
                      "HID 1.11 section 8.4 limits an individual field to 32 bits.", item_offset);
     }
     const std::uint32_t input_flags = unsigned_value(item.data, item.size);
+    const std::uint32_t defined_bits = tag == kMainInput ? kInputDefinedBits : kOutputDefinedBits;
     const bool constant = (input_flags & kInputConstant) != 0U;
     const bool variable = (input_flags & kInputVariable) != 0U;
-    if ((input_flags & ~kInputDefinedBits) != 0U) {
-        return issue(ADBHID_ERR_PARAM, "raw.input", "The Input item sets HID-reserved flag bits.",
+    if ((input_flags & ~defined_bits) != 0U) {
+        return issue(ADBHID_ERR_PARAM, field, "The Main item sets HID-reserved flag bits.",
                      item_offset);
     }
     if (globals.unit != 0U &&
@@ -740,7 +757,7 @@ ValidationIssue RawParser::input_item(const RawItem& item) noexcept {
     }
     if (!constant && (!globals.usage_page_declared || !globals.logical_minimum_declared ||
                       !globals.logical_maximum_declared || locals.usage_count == 0U)) {
-        return issue(ADBHID_ERR_PARAM, "raw.input",
+        return issue(ADBHID_ERR_PARAM, field,
                      "HID 1.11 section 6.2.2.2 requires Usage Page, Usage, Logical "
                      "Minimum, and Logical Maximum to describe control data.",
                      item_offset);
@@ -748,32 +765,34 @@ ValidationIssue RawParser::input_item(const RawItem& item) noexcept {
     if (!constant && !raw_value_fits(globals.logical_minimum, globals.logical_maximum,
                                      static_cast<std::uint8_t>(globals.report_size))) {
         return issue(ADBHID_ERR_PARAM, "raw.logical_range",
-                     "A data Input logical range does not fit its Report Size and "
+                     "A data item logical range does not fit its Report Size and "
                      "signedness.",
                      item_offset);
     }
-    ParsedReport& report = parsed[globals.report_id];
+    ParsedReport& report = tag == kMainInput    ? parsed[globals.report_id]
+                           : tag == kMainOutput ? parsed_output[globals.report_id]
+                                                : parsed_feature[globals.report_id];
     if ((input_flags & kInputBufferedBytes) != 0U && (report.bits & 7U) != 0U) {
-        return issue(ADBHID_ERR_PARAM, "raw.input",
-                     "Buffered Bytes Input data must begin on a byte boundary.", item_offset);
+        return issue(ADBHID_ERR_PARAM, field, "Buffered Bytes data must begin on a byte boundary.",
+                     item_offset);
     }
     if (report.seen && report.top_level != current_top_level) {
-        return issue(ADBHID_ERR_PARAM, "raw.input",
-                     "One report cannot cross two top-level collections.", item_offset);
+        return issue(ADBHID_ERR_PARAM, field, "One report cannot cross two top-level collections.",
+                     item_offset);
     }
     report.seen = true;
     report.top_level = current_top_level;
     if (locals.usage_count != 0U) {
         if (report.fields == std::numeric_limits<std::uint32_t>::max()) {
             return issue(ADBHID_ERR_OVERFLOW, "raw.fields",
-                         "The per-report Input field count overflows uint32_t.", item_offset);
+                         "The per-report field count overflows uint32_t.", item_offset);
         }
         ++report.fields;
         requirements.maximum_fields_per_report =
             std::max(requirements.maximum_fields_per_report, report.fields);
     }
     if (!field_span_is_valid(FieldSpan{report.bits, globals.report_size, globals.report_count})) {
-        return issue(ADBHID_ERR_PARAM, "raw.input",
+        return issue(ADBHID_ERR_PARAM, field,
                      "HID 1.11 section 8.4 forbids one field from spanning more "
                      "than four bytes.",
                      item_offset);
@@ -781,12 +800,12 @@ ValidationIssue RawParser::input_item(const RawItem& item) noexcept {
     const std::size_t size_value = static_cast<std::size_t>(globals.report_size);
     const std::size_t count_value = static_cast<std::size_t>(globals.report_count);
     if (count_value > std::numeric_limits<std::size_t>::max() / size_value) {
-        return issue(ADBHID_ERR_OVERFLOW, "raw.input",
+        return issue(ADBHID_ERR_OVERFLOW, field,
                      "Report Size multiplied by Report Count overflows size_t.", item_offset);
     }
     const std::size_t added_bits = size_value * count_value;
     if (report.bits > std::numeric_limits<std::size_t>::max() - added_bits) {
-        return issue(ADBHID_ERR_OVERFLOW, "raw.input", "The report bit length overflows size_t.",
+        return issue(ADBHID_ERR_OVERFLOW, field, "The report bit length overflows size_t.",
                      item_offset);
     }
     report.bits += added_bits;
@@ -841,13 +860,20 @@ ValidationIssue RawParser::main_item(const RawItem& item) noexcept {
         if (!has_report_ids) {
             saw_main_before_report_id = true;
         }
-        if (tag != kMainInput) {
+        if (tag == kMainOutput && !allow_output) {
             return issue(ADBHID_ERR_UNSUPPORTED, "raw.descriptor",
-                         "The validated raw profile is Input-only and rejects Output and "
-                         "Feature Main items.",
+                         "The descriptor has an Output item; set requires_output to accept it.",
                          item_offset);
         }
-        if (const ValidationIssue found = input_item(item); found.result != ADBHID_OK) {
+        if (tag == kMainFeature && !allow_feature) {
+            return issue(ADBHID_ERR_UNSUPPORTED, "raw.descriptor",
+                         "The descriptor has a Feature item; set requires_feature_response to "
+                         "accept it.",
+                         item_offset);
+        }
+        saw_output = saw_output || tag == kMainOutput;
+        saw_feature = saw_feature || tag == kMainFeature;
+        if (const ValidationIssue found = data_item(item, tag); found.result != ADBHID_OK) {
             return found;
         }
     } else {
@@ -857,6 +883,31 @@ ValidationIssue RawParser::main_item(const RawItem& item) noexcept {
     // Linux hid_parser_main resets the complete Local environment
     // after every Main item, including Collection and End Collection.
     locals = Locals{};
+    return {};
+}
+
+ValidationIssue RawParser::check_report_lengths() const noexcept {
+    for (std::size_t id = 0U; id < parsed_output.size(); ++id) {
+        const struct {
+            const ParsedReport& report;
+            const char* field;
+            const char* reason;
+        } kinds[] = {
+            {parsed_output[id], "raw.output",
+             "An Output report is longer than one uhid event can carry."},
+            {parsed_feature[id], "raw.feature",
+             "A Feature report is longer than one uhid event can carry."},
+        };
+        for (const auto& kind : kinds) {
+            if (!kind.report.seen) {
+                continue;
+            }
+            const std::size_t bytes = (kind.report.bits + 7U) / 8U + (has_report_ids ? 1U : 0U);
+            if (bytes > ADBHID_FRAME_MAX_DATA) {
+                return issue(ADBHID_ERR_OVERFLOW, kind.field, kind.reason);
+            }
+        }
+    }
     return {};
 }
 
@@ -917,7 +968,8 @@ ValidationIssue RawParser::match_report_table(const adbhid_raw_report* reports,
 ValidationIssue validate_raw(const std::uint8_t* descriptor, const std::size_t descriptor_length,
                              const adbhid_raw_report* reports, const std::size_t report_count,
                              std::uint8_t* trailing_valid_masks,
-                             DescriptorRequirements* requirements) {
+                             DescriptorRequirements* requirements, const bool allow_output,
+                             const bool allow_feature) {
     if (requirements != nullptr) {
         *requirements = DescriptorRequirements{};
     }
@@ -935,6 +987,8 @@ ValidationIssue validate_raw(const std::uint8_t* descriptor, const std::size_t d
     }
 
     RawParser parser;
+    parser.allow_output = allow_output;
+    parser.allow_feature = allow_feature;
     std::size_t offset = 0U;
     while (offset < descriptor_length) {
         const std::size_t item_offset = offset;
@@ -978,6 +1032,17 @@ ValidationIssue validate_raw(const std::uint8_t* descriptor, const std::size_t d
     if (parser.top_level_count == 0U) {
         return issue(ADBHID_ERR_PARAM, "raw.collection",
                      "The descriptor has no top-level Application collection.");
+    }
+    if (allow_output && !parser.saw_output) {
+        return issue(ADBHID_ERR_PARAM, "raw.descriptor",
+                     "requires_output is set, but the descriptor has no Output item.");
+    }
+    if (allow_feature && !parser.saw_feature) {
+        return issue(ADBHID_ERR_PARAM, "raw.descriptor",
+                     "requires_feature_response is set, but the descriptor has no Feature item.");
+    }
+    if (const ValidationIssue found = parser.check_report_lengths(); found.result != ADBHID_OK) {
+        return found;
     }
     if (const ValidationIssue found =
             parser.match_report_table(reports, report_count, trailing_valid_masks);

@@ -48,6 +48,22 @@ bool touch_frame_in_progress(const adbhid_node* node) noexcept {
 
 namespace adb::detail {
 
+bool node_uses_report_ids(const adbhid_node* node) noexcept {
+    if (node == nullptr || node->spec == nullptr) {
+        return false;
+    }
+    if (node->registration != nullptr && node->registration->members.size() > 1U) {
+        return true;
+    }
+    const adbhid_spec* spec = node->spec;
+    if (spec->kind == ADBHID_PROFILE_RAW) {
+        return std::any_of(
+            spec->report_capabilities.begin(), spec->report_capabilities.end(),
+            [](const adbhid_report_capability& report) { return report.report_id.enabled == 1U; });
+    }
+    return spec->layout.has_report_id || (spec->has_battery && spec->battery_layout.has_report_id);
+}
+
 std::uint16_t report_id(const adbhid_node* node) noexcept {
     return node != nullptr && node->spec != nullptr && node->spec->layout.has_report_id
                ? node->spec->layout.report_id

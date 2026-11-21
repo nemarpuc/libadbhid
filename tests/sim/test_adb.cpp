@@ -470,6 +470,99 @@ void test_internal_thread_mode() {
     ADBHID_CHECK(s.close() == ADBHID_OK);
 }
 
+// A raw keyboard with Report ID 1: Input (modifier bits), Output (LEDs) and a vendor Feature.
+adbhid_spec* make_raw_keyboard_with_leds() {
+    static const std::uint8_t descriptor[] = {
+        0x05U, 0x01U, 0x09U, 0x06U, 0xA1U, 0x01U, 0x85U, 0x01U, 0x05U, 0x07U, 0x19U,
+        0xE0U, 0x29U, 0xE7U, 0x15U, 0x00U, 0x25U, 0x01U, 0x75U, 0x01U, 0x95U, 0x08U,
+        0x81U, 0x02U, 0x05U, 0x08U, 0x19U, 0x01U, 0x29U, 0x03U, 0x95U, 0x03U, 0x75U,
+        0x01U, 0x91U, 0x02U, 0x95U, 0x01U, 0x75U, 0x05U, 0x91U, 0x01U, 0x06U, 0x00U,
+        0xFFU, 0x09U, 0x01U, 0x75U, 0x08U, 0x95U, 0x02U, 0xB1U, 0x02U, 0xC0U};
+    static const adbhid_raw_report report{{1U, 1U, {}}, 2U};
+    adbhid_raw_options options;
+    adbhid_raw_options_init(&options);
+    options.descriptor = descriptor;
+    options.descriptor_length = sizeof(descriptor);
+    options.reports = &report;
+    options.report_count = 1U;
+    options.acknowledges_no_android_support = 1U;
+    options.requires_output = 1U;
+    options.requires_feature_response = 1U;
+    adbhid_spec* spec = nullptr;
+    ADBHID_CHECK(adbhid_spec_create_raw(&options, &spec) == ADBHID_OK);
+    return spec;
+}
+
+void test_raw_output_and_feature() {
+    Session s;
+    adbhid_spec* spec = make_raw_keyboard_with_leds();
+    ADBHID_CHECK(s.open(spec));
+    const std::uint8_t node = s.server.created().at(0U).node;
+    adbhid_output_event event{};
+    event.struct_size = sizeof(event);
+    std::uint8_t buffer[8] = {};
+    // The agent reports the first byte as the ID; the descriptor has IDs, so it is one.
+    ADBHID_CHECK(s.server.push_output(node, ADBHID_FRAME_OUT_REPORT, ADBHID_REPORT_TYPE_OUTPUT, 1U,
+                                      {0x01U, 0x05U}));
+    ADBHID_CHECK(s.pump_until([&] {
+        return adbhid_node_poll_output(s.node, &event, buffer, sizeof(buffer)) == ADBHID_OK;
+    }));
+    ADBHID_CHECK(event.kind == ADBHID_OUTPUT_REPORT &&
+                 event.report_type == ADBHID_REPORT_TYPE_OUTPUT);
+    ADBHID_CHECK(event.report_id == 1U && event.length == 2U && buffer[1] == 0x05U);
+
+    // An answer can be given after the Node is open, and replaced.
+    const std::uint8_t first[3] = {0x01U, 0xAAU, 0xBBU};
+    const std::uint8_t second[3] = {0x01U, 0xCCU, 0xDDU};
+    ADBHID_CHECK(adbhid_node_set_feature_answer(s.node, 1U, first, 3U, sim::kControlTimeoutMs) ==
+                 ADBHID_OK);
+    ADBHID_CHECK(adbhid_node_set_feature_answer(s.node, 1U, second, 3U, sim::kControlTimeoutMs) ==
+                 ADBHID_OK);
+    ADBHID_CHECK(adbhid_node_set_feature_answer(s.node, 2U, nullptr, 0U, sim::kControlTimeoutMs) ==
+                 ADBHID_OK);
+    const std::vector<fake::Feature> seen = s.server.features();
+    ADBHID_CHECK(seen.size() == 3U);
+    if (seen.size() == 3U) {
+        ADBHID_CHECK(seen[0].node == node && seen[0].report_id == 1U &&
+                     seen[0].bytes == std::vector<std::uint8_t>(first, first + 3));
+        ADBHID_CHECK(seen[1].bytes == std::vector<std::uint8_t>(second, second + 3));
+        ADBHID_CHECK(seen[2].report_id == 2U && seen[2].bytes.empty());
+    }
+    // Bad arguments are refused before anything is sent.
+    ADBHID_CHECK(adbhid_node_set_feature_answer(nullptr, 1U, first, 3U, sim::kControlTimeoutMs) ==
+                 ADBHID_ERR_PARAM);
+    ADBHID_CHECK(adbhid_node_set_feature_answer(s.node, 256U, first, 3U, sim::kControlTimeoutMs) ==
+                 ADBHID_ERR_PARAM);
+    ADBHID_CHECK(adbhid_node_set_feature_answer(s.node, 1U, nullptr, 3U, sim::kControlTimeoutMs) ==
+                 ADBHID_ERR_PARAM);
+    ADBHID_CHECK(adbhid_node_set_feature_answer(s.node, 1U, first, 4097U, sim::kControlTimeoutMs) ==
+                 ADBHID_ERR_OVERFLOW);
+    ADBHID_CHECK(adbhid_node_set_feature_answer(s.node, 1U, first, 3U, 0U) ==
+                 ADBHID_ERR_UNSET_FIELD);
+    ADBHID_CHECK(s.server.features().size() == 3U);
+    adbhid_spec_release(spec);
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+}
+
+void test_output_report_id_follows_the_descriptor() {
+    Session s;
+    adbhid_spec* spec = sim::make_keyboard_spec(); // no Report ID
+    ADBHID_CHECK(s.open(spec));
+    const std::uint8_t node = s.server.created().at(0U).node;
+    adbhid_output_event event{};
+    event.struct_size = sizeof(event);
+    std::uint8_t buffer[4] = {};
+    // With no Report IDs the first byte is data (here an LED mask of 2), not an ID.
+    ADBHID_CHECK(s.server.push_output(node, ADBHID_FRAME_OUT_REPORT, ADBHID_REPORT_TYPE_OUTPUT, 2U,
+                                      {0x02U}));
+    ADBHID_CHECK(s.pump_until([&] {
+        return adbhid_node_poll_output(s.node, &event, buffer, sizeof(buffer)) == ADBHID_OK;
+    }));
+    ADBHID_CHECK(event.report_id == 0U && event.length == 1U && buffer[0] == 0x02U);
+    adbhid_spec_release(spec);
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+}
+
 } // namespace
 
 void test_sim_adb() {
@@ -486,6 +579,8 @@ void test_sim_adb() {
     test_node_close_destroys_device();
     test_output_events();
     test_output_queue_drops_oldest();
+    test_raw_output_and_feature();
+    test_output_report_id_follows_the_descriptor();
     test_create_refused();
     test_phone_disappears();
     test_garbage_from_agent();

@@ -77,6 +77,7 @@ void test_profiles() {
     profile_test::test_pen_away_coordinates();
     profile_test::test_pen_switch();
     profile_test::test_raw_report_id_order();
+    profile_test::test_raw_output_and_feature();
     profile_test::test_raw_report_table_report_id_rules();
     profile_test::test_raw_factory_bounds_before_allocation();
     profile_test::test_send_time_report_validation();

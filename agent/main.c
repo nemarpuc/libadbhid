@@ -209,8 +209,9 @@ static uint32_t handle_create(struct node* node, const adbhid_frame* frame) {
     return 0U;
 }
 
+/* The answers may be replaced at any time, before or after CREATE. */
 static uint32_t handle_feature(struct node* node, const adbhid_frame* frame) {
-    if (node->created || frame->data_length < ADBHID_FEATURE_FIXED_BYTES) {
+    if (frame->data_length < ADBHID_FEATURE_FIXED_BYTES) {
         return (uint32_t)EPROTO;
     }
     const uint16_t length = adbhid_get_u16(frame->data + 2);

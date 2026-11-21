@@ -6,6 +6,19 @@ is dated and states whether the release was verified on hardware.
 
 ## [Unreleased]
 
+### Added
+
+- A raw descriptor may declare Output and Feature items: `requires_output` and `requires_feature_response` in
+  `adbhid_raw_options` accept them (libmimusb's design). Output reports reach `adbhid_node_poll_output`, and the new
+  `adbhid_node_set_feature_answer` sets the answer to the phone's `GET_REPORT` at any time while the Node is open
+  (also in the C++, Python, C# and Rust bindings). Generated profiles are unchanged and declare Input items only.
+- `adbhid_report_type` names the uhid report type of an output event.
+- Example `adbhid_verify_raw_leds`: a raw keyboard whose Caps Lock LED comes back as an Output report.
+
+### Changed
+
+- The agent accepts `FEATURE` frames after `CREATE`.
+
 ## [0.1.0] - 2026-11-22
 
 First release. Partially hardware-verified: the transport (agent push and start, uhid create and

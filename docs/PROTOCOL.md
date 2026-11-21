@@ -71,7 +71,7 @@ descriptor or feature answer is at most 4096 bytes.
 |---|---|---|---|
 | `HELLO` (1) | agent to host, first frame | version u8, sdk u8, max nodes u8, reserved u8, uid u32, uhid errno u32 | none |
 | `CREATE` (2) | host to agent | bus u16, reserved u16, vendor u32, product u32, version u32, country u32, name[128], phys[64], uniq[64], descriptor length u16, descriptor | `STATUS` |
-| `FEATURE` (3) | host to agent, before `CREATE` | report id u8, reserved u8, length u16, bytes | `STATUS` |
+| `FEATURE` (3) | host to agent, before or after `CREATE` (a later frame replaces the answer for that report id) | report id u8, reserved u8, length u16, bytes | `STATUS` |
 | `INPUT` (4) | host to agent | the report, the Report ID first when the descriptor has them | none |
 | `DESTROY` (5) | host to agent | none | `STATUS` |
 | `STATUS` (6) | agent to host | request type u8, reserved u8 + u16, errno u32 | |

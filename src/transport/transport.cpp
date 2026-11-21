@@ -859,32 +859,7 @@ adbhid_result Device::register_hid(const std::uint16_t hid_id, const Identity& i
         queues_[node] = Queue{};
     }
     for (const FeatureAnswer& answer : features) {
-        std::vector<std::uint8_t> body;
-        try {
-            body.resize(ADBHID_FEATURE_FIXED_BYTES + answer.bytes.size());
-        } catch (...) {
-            record_error(ADBHID_ERR_INTERNAL);
-            return ADBHID_ERR_INTERNAL;
-        }
-        body[0] = answer.report_id;
-        adbhid_put_u16(body.data() + 2, static_cast<std::uint16_t>(answer.bytes.size()));
-        if (!answer.bytes.empty()) {
-            std::memcpy(body.data() + ADBHID_FEATURE_FIXED_BYTES, answer.bytes.data(),
-                        answer.bytes.size());
-        }
-        adbhid_result result =
-            write_frame(ADBHID_FRAME_FEATURE, node, body.data(), body.size(), control_timeout_ms);
-        std::uint32_t error = 0U;
-        if (result == ADBHID_OK) {
-            result = wait_status(ADBHID_FRAME_FEATURE, node, control_timeout_ms, &error);
-        }
-        if (result == ADBHID_OK && error != 0U) {
-            record_error(ADBHID_ERR_STALL, static_cast<std::int32_t>(error), ADBHID_FRAME_FEATURE,
-                         hid_id);
-            result = ADBHID_ERR_STALL;
-        } else if (result != ADBHID_OK) {
-            record_error(result, 0, ADBHID_FRAME_FEATURE, hid_id);
-        }
+        const adbhid_result result = send_feature(node, hid_id, answer, control_timeout_ms);
         if (result != ADBHID_OK) {
             static_cast<void>(
                 write_frame(ADBHID_FRAME_DESTROY, node, nullptr, 0U, control_timeout_ms));
@@ -931,6 +906,64 @@ adbhid_result Device::register_hid(const std::uint16_t hid_id, const Identity& i
     const std::lock_guard<std::mutex> lock(mutex_);
     node_hid_[node] = hid_id;
     return ADBHID_OK;
+}
+
+adbhid_result Device::send_feature(const std::uint8_t node, const std::uint16_t hid_id,
+                                   const FeatureAnswer& answer,
+                                   const std::uint32_t control_timeout_ms) noexcept {
+    if (answer.bytes.size() > ADBHID_FRAME_MAX_DATA) {
+        record_error(ADBHID_ERR_OVERFLOW, 0, ADBHID_FRAME_FEATURE, hid_id);
+        return ADBHID_ERR_OVERFLOW;
+    }
+    std::vector<std::uint8_t> body;
+    try {
+        body.resize(ADBHID_FEATURE_FIXED_BYTES + answer.bytes.size());
+    } catch (...) {
+        record_error(ADBHID_ERR_INTERNAL);
+        return ADBHID_ERR_INTERNAL;
+    }
+    body[0] = answer.report_id;
+    adbhid_put_u16(body.data() + 2, static_cast<std::uint16_t>(answer.bytes.size()));
+    if (!answer.bytes.empty()) {
+        std::memcpy(body.data() + ADBHID_FEATURE_FIXED_BYTES, answer.bytes.data(),
+                    answer.bytes.size());
+    }
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        status_.valid = false;
+    }
+    adbhid_result result =
+        write_frame(ADBHID_FRAME_FEATURE, node, body.data(), body.size(), control_timeout_ms);
+    std::uint32_t error = 0U;
+    if (result == ADBHID_OK) {
+        result = wait_status(ADBHID_FRAME_FEATURE, node, control_timeout_ms, &error);
+    }
+    if (result == ADBHID_OK && error != 0U) {
+        record_error(ADBHID_ERR_STALL, static_cast<std::int32_t>(error), ADBHID_FRAME_FEATURE,
+                     hid_id);
+        return ADBHID_ERR_STALL;
+    }
+    if (result != ADBHID_OK) {
+        record_error(result, 0, ADBHID_FRAME_FEATURE, hid_id);
+    }
+    return result;
+}
+
+adbhid_result Device::set_feature(const std::uint16_t hid_id, const FeatureAnswer& answer,
+                                  const std::uint32_t control_timeout_ms) noexcept {
+    int index = -1;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (!present_) {
+            return ADBHID_ERR_NO_DEVICE;
+        }
+        index = node_index(hid_id);
+    }
+    if (index < 0) {
+        record_error(ADBHID_ERR_NO_DEVICE, 0, ADBHID_FRAME_FEATURE, hid_id);
+        return ADBHID_ERR_NO_DEVICE;
+    }
+    return send_feature(static_cast<std::uint8_t>(index), hid_id, answer, control_timeout_ms);
 }
 
 adbhid_result Device::unregister_hid(const std::uint16_t hid_id,

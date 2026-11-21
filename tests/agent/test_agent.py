@@ -235,6 +235,22 @@ class AgentTest(unittest.TestCase):
         self.assertEqual((kind, rid, err, size), (UHID_GET_REPORT_REPLY, 77, 0, 3))
         self.assertEqual(reply[12:15], bytes([7, 0xAA, 0xBB]))
 
+    def test_feature_answer_can_be_replaced_after_create(self):
+        self.create(node=6)
+        device = self.uhid.connection(1)
+        device.recv(8192)
+        self.send(frame(FEATURE, 6, struct.pack("<BBH", 7, 0, 2) + bytes([7, 0x11])))
+        _, _, body = self.out.frame()
+        self.assertEqual(struct.unpack("<BBHI", body)[3], 0)
+        self.send(frame(FEATURE, 6, struct.pack("<BBH", 7, 0, 3) + bytes([7, 0x22, 0x33])))
+        _, _, body = self.out.frame()
+        self.assertEqual(struct.unpack("<BBHI", body)[3], 0)
+        device.send(struct.pack("<IIBB", UHID_GET_REPORT, 3, 7, 3))
+        reply = device.recv(8192)
+        kind, rid, err, size = struct.unpack_from("<IIHH", reply)
+        self.assertEqual((kind, rid, err, size), (UHID_GET_REPORT_REPLY, 3, 0, 3))
+        self.assertEqual(reply[12:15], bytes([7, 0x22, 0x33]))
+
     def test_get_report_without_answer_is_an_error(self):
         self.create(node=6)
         device = self.uhid.connection(1)

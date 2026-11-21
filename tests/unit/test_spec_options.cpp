@@ -833,12 +833,14 @@ void test_raw_options() {
     check_cases<O>(
         base, adbhid_spec_create_raw,
         {
-            {[](O* o) { o->reserved = 1U; }, ADBHID_ERR_UNSUPPORTED, "raw.acknowledgements"},
+            {[](O* o) { o->reserved = 1U; }, ADBHID_ERR_PARAM, "raw.options"},
             {[](O* o) { o->acknowledges_no_android_support = 0U; }, ADBHID_ERR_UNSUPPORTED,
              "raw.acknowledgements"},
-            {[](O* o) { o->requires_output = 1U; }, ADBHID_ERR_UNSUPPORTED, "raw.acknowledgements"},
-            {[](O* o) { o->requires_feature_response = 1U; }, ADBHID_ERR_UNSUPPORTED,
-             "raw.acknowledgements"},
+            {[](O* o) { o->requires_output = 2U; }, ADBHID_ERR_PARAM, "raw.options"},
+            {[](O* o) { o->requires_feature_response = 2U; }, ADBHID_ERR_PARAM, "raw.options"},
+            // A flag the descriptor does not use is refused: each one says what the device needs.
+            {[](O* o) { o->requires_output = 1U; }, ADBHID_ERR_PARAM, "raw.descriptor"},
+            {[](O* o) { o->requires_feature_response = 1U; }, ADBHID_ERR_PARAM, "raw.descriptor"},
             {[](O* o) { o->reports = nullptr; }, ADBHID_ERR_UNSET_FIELD, "raw.reports"},
             {[](O* o) { o->report_count = 0U; }, ADBHID_ERR_UNSET_FIELD, "raw.reports"},
             {[](O* o) { o->report_count = 257U; }, ADBHID_ERR_OVERFLOW, "raw.reports"},

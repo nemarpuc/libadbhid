@@ -142,6 +142,11 @@ device_batch_end(adbhid_device* device, const adbhid_commit_timeouts* timeouts) 
                                                     uint8_t* buffer, size_t capacity) noexcept {
     return adbhid_node_poll_output(node, event, buffer, capacity);
 }
+[[nodiscard]] inline adbhid_result node_set_feature_answer(adbhid_node* node, uint32_t report_id,
+                                                           const uint8_t* bytes, size_t length,
+                                                           uint32_t control_timeout_ms) noexcept {
+    return adbhid_node_set_feature_answer(node, report_id, bytes, length, control_timeout_ms);
+}
 [[nodiscard]] inline adbhid_result node_manifest(const adbhid_node* node,
                                                  adbhid_capability_manifest* manifest) noexcept {
     return adbhid_node_manifest(node, manifest);

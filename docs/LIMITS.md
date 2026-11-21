@@ -15,7 +15,7 @@ and [HID Usage Tables 1.7](https://usb.org/sites/default/files/hut1_7.pdf).
 |---|---|---|---|
 | Short-item data | 0, 1, 2, or 4 bytes | §6.2.2.2 | Never writes a 3-byte item. |
 | Report ID | 1-255; 0 is reserved | §6.2.2.7 | An enabled Report ID must be 1-255. Without a Report ID item, reports have no prefix byte. |
-| Report identity | Report type plus Report ID | §§6.2.2.7, 8 | Input, Output, and Feature layouts are tracked separately; generated profiles are Input only. |
+| Report identity | Report type plus Report ID | §§6.2.2.7, 8 | Input, Output, and Feature layouts are tracked separately; generated profiles declare Input only; a raw descriptor may add Output and Feature when `requires_output` / `requires_feature_response` ask for them. |
 | Report ID placement | Before the first Main item of the report it identifies | §6.2.2.7 | An Application Collection may come first. |
 | Field span | One field touches at most 4 bytes; a 32-bit field starts on a byte boundary | §8.4 | Checked per field, not per report. |
 | Report length | No 4-byte limit on the whole report | §8.4 | Report size is limited only by the transport and target policies below. |

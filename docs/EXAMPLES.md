@@ -96,7 +96,7 @@ repeatedly (`verify_keyboard.c`), dragging across the screen five times
 (`verify_touch.c`), moving the cursor in a circle for several seconds
 (`verify_mouse.c`), and firing four Consumer Control Usages in turn --
 Play/Pause, Volume Increment, Mute, "AC New" -- for a media app to react to
-(`verify_toggle.c`). `verify_all.c` runs touch, keyboard, and mouse together,
+(`verify_toggle.c`). `verify_raw_leds.c` presses Caps Lock on a raw keyboard that declares an Output and a Feature report and prints the LED reports the phone sends back. `verify_all.c` runs touch, keyboard, and mouse together,
 They print what to do before they start (for example, focus a text field)
 and print a plain-language error instead of failing silently.
 `docs/QUICKSTART.md` is the full walkthrough these programs are built for;

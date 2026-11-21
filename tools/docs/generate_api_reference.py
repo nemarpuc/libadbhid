@@ -45,6 +45,12 @@ PARAMETERS = {
         "`selected`: the device: an entry of `adbhid_discovery_get`, or one the caller filled in (only `serial` is read).",
         "`options`: the options; start from `adbhid_device_options_init` and set `agent_directory`.",
         "`out_device`: receives the new Device; set to null first and left null when the call fails."],
+    "adbhid_node_set_feature_answer": [
+        "`node`: the Node.",
+        "`report_id`: the Report ID of the Feature report, 0 to 255.",
+        "`bytes`: the answer; it starts with the Report ID when the descriptor has them. May be null when `length` is 0.",
+        "`length`: the size of `bytes`, at most 4096.",
+        "`control_timeout_ms`: how long to wait for the agent's reply (required, nonzero)."],
     "adbhid_node_poll_output": [
         "`node`: the Node.",
         "`event`: receives the event; `struct_size` must be set (`adbhid_output_event_init` is not provided: assign `sizeof(adbhid_output_event)`).",

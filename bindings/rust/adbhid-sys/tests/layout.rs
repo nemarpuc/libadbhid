@@ -86,6 +86,9 @@ fn rust_layout() -> BTreeMap<String, i64> {
     map.insert("ADBHID_OUTPUT_SET_REPORT".to_owned(), ADBHID_OUTPUT_SET_REPORT as i64);
     map.insert("ADBHID_OUTPUT_OPEN".to_owned(), ADBHID_OUTPUT_OPEN as i64);
     map.insert("ADBHID_OUTPUT_CLOSE".to_owned(), ADBHID_OUTPUT_CLOSE as i64);
+    map.insert("ADBHID_REPORT_TYPE_FEATURE".to_owned(), ADBHID_REPORT_TYPE_FEATURE as i64);
+    map.insert("ADBHID_REPORT_TYPE_OUTPUT".to_owned(), ADBHID_REPORT_TYPE_OUTPUT as i64);
+    map.insert("ADBHID_REPORT_TYPE_INPUT".to_owned(), ADBHID_REPORT_TYPE_INPUT as i64);
     map.insert("adbhid_error_detail.size".to_owned(), size_of::<adbhid_error_detail>() as i64);
     map.insert("adbhid_error_detail.code".to_owned(), offset_of!(adbhid_error_detail, code) as i64);
     map.insert("adbhid_error_detail.field".to_owned(), offset_of!(adbhid_error_detail, field) as i64);

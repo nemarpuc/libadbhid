@@ -78,7 +78,7 @@ def load_catalog(path: Path) -> dict[str, dict[str, str]]:
 
 def render(catalog: dict[str, dict[str, str]]) -> str:
     lines = [
-        "| Profile | Manifest status | Input | Output | Feature transport | Qualification |",
+        "| Profile | Manifest status | Input reports | Output reports | Feature reports | Qualification |",
         "|---|---|---:|---:|---:|---|",
     ]
     for presentation in ROWS:
@@ -97,11 +97,15 @@ def render(catalog: dict[str, dict[str, str]]) -> str:
                 f"{presentation.expected_status!r}"
             )
         if (input_supported, output_supported, feature_transport) != (1, 1, 1):
-            raise SystemExit(f"{presentation.key} violates the Input-only transport contract")
+            raise SystemExit(f"{presentation.key} violates the transport contract")
         if descriptor_length <= 0 or not manifest["reports"]:
             raise SystemExit(f"{presentation.key} has no descriptor/report manifest data")
+        # The transport carries all three. A generated descriptor declares Input items only; the
+        # raw profile takes a descriptor of the caller's own, which may declare the other two.
+        declared = "yes" if presentation.key == "raw-validated" else "no"
         lines.append(
-            f"| {presentation.name} | {status} | yes | yes | yes | {presentation.qualification} |"
+            f"| {presentation.name} | {status} | yes | {declared} | {declared} | "
+            f"{presentation.qualification} |"
         )
     return "\n".join(lines)
 

@@ -42,10 +42,14 @@ ValidationIssue validate_generated(const std::uint8_t* descriptor, std::size_t d
                                    const ReportLayout& layout,
                                    const ReportLayout* battery_layout = nullptr) noexcept;
 
+// allow_output and allow_feature admit Output and Feature Main items. They are parsed with the same
+// rules as Input items (and count toward the same Linux parser limits), but only Input reports are
+// described by the accepted-report table. An allowed kind the descriptor does not use is refused.
 ValidationIssue validate_raw(const std::uint8_t* descriptor, std::size_t descriptor_length,
                              const adbhid_raw_report* reports, std::size_t report_count,
                              std::uint8_t* trailing_valid_masks = nullptr,
-                             DescriptorRequirements* requirements = nullptr);
+                             DescriptorRequirements* requirements = nullptr,
+                             bool allow_output = false, bool allow_feature = false);
 
 bool value_fits(std::int32_t logical_minimum, std::int32_t logical_maximum,
                 std::uint8_t bit_width) noexcept;

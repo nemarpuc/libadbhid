@@ -105,6 +105,10 @@ adb::transport::DeviceConfig copy_config(const adbhid_device_options& options,
 
 bool timeout_is_set(std::uint32_t value, const char* field) noexcept;
 
+// Whether the reports of the Node's uhid device start with a Report ID. Nodes that share a
+// registration always have IDs, because their descriptors are joined by them.
+bool node_uses_report_ids(const struct adbhid_node* node) noexcept;
+
 // A non-null, correctly sized adbhid_commit_timeouts with both waits set.
 adbhid_result check_commit_timeouts(const adbhid_commit_timeouts* timeouts) noexcept;
 

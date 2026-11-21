@@ -26,6 +26,7 @@ pub type adbhid_axis_role = i32;
 pub type adbhid_dpad_representation = i32;
 pub type adbhid_usage_semantic = i32;
 pub type adbhid_output_kind = i32;
+pub type adbhid_report_type = i32;
 
 pub const ADBHID_CONNECT_TIMEOUT_MS: u32 = 10000;
 pub const ADBHID_CONTROL_TIMEOUT_MS: u32 = 2000;
@@ -103,6 +104,9 @@ pub const ADBHID_OUTPUT_REPORT: i32 = 1;
 pub const ADBHID_OUTPUT_SET_REPORT: i32 = 2;
 pub const ADBHID_OUTPUT_OPEN: i32 = 3;
 pub const ADBHID_OUTPUT_CLOSE: i32 = 4;
+pub const ADBHID_REPORT_TYPE_FEATURE: i32 = 0;
+pub const ADBHID_REPORT_TYPE_OUTPUT: i32 = 1;
+pub const ADBHID_REPORT_TYPE_INPUT: i32 = 2;
 
 pub type adbhid_log_sink = Option<unsafe extern "C" fn(a: *mut c_void, b: adbhid_log_level, c: *const c_char)>;
 
@@ -654,6 +658,8 @@ extern "C" {
     pub fn adbhid_node_id(node: *const adbhid_node) -> u16;
     /// Takes the oldest event the device side of the Node has produced: an Output report (LEDs, rumble), a SET_REPORT, or an open or close of the input device.
     pub fn adbhid_node_poll_output(node: *mut adbhid_node, event: *mut adbhid_output_event, buffer: *mut u8, capacity: usize) -> adbhid_result;
+    /// Sets what the phone's GET_REPORT of one Feature report is answered with, on the uhid device of the Node.
+    pub fn adbhid_node_set_feature_answer(node: *mut adbhid_node, report_id: u32, bytes: *const u8, length: usize, control_timeout_ms: u32) -> adbhid_result;
     /// What a Node sends.
     pub fn adbhid_node_manifest(node: *const adbhid_node, manifest: *mut adbhid_capability_manifest) -> adbhid_result;
     /// Queues the Node's current state as a report.

@@ -129,7 +129,10 @@ static inline adbhid_frame_status adbhid_frame_split(const uint8_t* buffer, size
  * INPUT   (host to agent):  the report, its first byte being the Report ID when there is one
  * DESTROY (host to agent):  empty
  * STATUS  (agent to host):  request_type u8 | reserved u8 | reserved u16 | errno u32
- * OUTPUT  (agent to host):  kind u8 | report_type u8 | report_id u8 | reserved u8 | bytes
+ * OUTPUT  (agent to host):  kind u8 | report_type u8 (uhid.h: 0 Feature, 1 Output, 2 Input) |
+ *                           report_id u8 | reserved u8 | bytes. For an Output report report_id is
+ *                           the first byte, which is an ID only when the descriptor has Report IDs;
+ *                           the host decides.
  * ERROR   (agent to host):  request_type u8 | reserved u8 | reserved u16 | errno u32
  */
 #define ADBHID_HELLO_BYTES 12U

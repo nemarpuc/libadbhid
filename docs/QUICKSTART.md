@@ -107,6 +107,7 @@ what to do before it starts and pauses so you have time to react:
 | `adbhid_verify_mouse` | Nothing | The cursor moves in circles for a few seconds. Many phones show no cursor without a pointer or desktop mode enabled; a clean exit means the reports were accepted |
 | `adbhid_verify_touch` | Have any screen open | One finger drags left and right across the screen five times |
 | `adbhid_verify_toggle` | Unlock the phone and put a media app in the foreground (ideally a paused track) | Play/Pause, Volume Increment, Mute, and AC New fire in turn; watch the media app or `adb shell getevent -lt`. Only Consumer Control Usages are sent; the comment at the top of the file says why System Control is left out |
+| `adbhid_verify_raw_leds` | Nothing | Two `event kind=1` lines (the Caps Lock LED on, then off) printed by the program; exit code 0 |
 | `adbhid_verify_all` | Open a text field | Touch circles, `hello world` typed, and mouse circles, one profile at a time for two rounds, then all three interleaved |
 
 ```sh

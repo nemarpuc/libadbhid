@@ -89,6 +89,9 @@ int main(void) {
     CONSTANT(ADBHID_OUTPUT_SET_REPORT);
     CONSTANT(ADBHID_OUTPUT_OPEN);
     CONSTANT(ADBHID_OUTPUT_CLOSE);
+    CONSTANT(ADBHID_REPORT_TYPE_FEATURE);
+    CONSTANT(ADBHID_REPORT_TYPE_OUTPUT);
+    CONSTANT(ADBHID_REPORT_TYPE_INPUT);
     SIZE(adbhid_error_detail);
     OFFSET(adbhid_error_detail, code);
     OFFSET(adbhid_error_detail, field);

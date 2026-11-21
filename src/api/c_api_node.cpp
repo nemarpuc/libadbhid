@@ -4,6 +4,7 @@
  * Public C ABI: opening and closing Nodes.
  */
 
+#include "adbhid_frames.h"
 #include "api/support.hpp"
 
 #include <algorithm>
@@ -318,10 +319,70 @@ adbhid_result ADBHID_CALL adbhid_node_poll_output(adbhid_node* node, adbhid_outp
     }
     event->kind = taken.kind;
     event->report_type = taken.report_type;
-    event->report_id = taken.report_id;
+    // The agent reports the first byte of an Output report as its ID. It is one only when the
+    // descriptor has Report IDs, which the library knows and the agent does not.
+    event->report_id =
+        taken.kind == ADBHID_OUTPUT_REPORT
+            ? (adb::detail::node_uses_report_ids(node) && !taken.data.empty() ? taken.data[0] : 0U)
+            : taken.report_id;
     event->length = static_cast<std::uint32_t>(taken.data.size());
     return ADBHID_OK;
 }
 ADBHID_C_RESULT_CATCH("node.poll_output")
+
+adbhid_result ADBHID_CALL adbhid_node_set_feature_answer(
+    adbhid_node* node, const std::uint32_t report_id, const std::uint8_t* bytes,
+    const std::size_t length, const std::uint32_t control_timeout_ms) try {
+    ADBHID_SERIALIZED(adb::detail::serialization_context(node), "adbhid_node_set_feature_answer");
+    adb::detail::clear_error();
+    if (!timeout_is_set(control_timeout_ms, "control_timeout_ms")) {
+        return ADBHID_ERR_UNSET_FIELD;
+    }
+    if (node == nullptr || node->closed || node->device == nullptr ||
+        node->device->transport == nullptr || report_id > 255U ||
+        (bytes == nullptr && length != 0U)) {
+        set_error(ADBHID_ERR_PARAM, "node.feature",
+                  "A live Node, a Report ID of at most 255, and bytes for their length are "
+                  "required.");
+        return ADBHID_ERR_PARAM;
+    }
+    if (length > ADBHID_FRAME_MAX_DATA) {
+        set_error(ADBHID_ERR_OVERFLOW, "node.feature", "A feature answer is at most 4096 bytes.");
+        return ADBHID_ERR_OVERFLOW;
+    }
+    const adbhid_result deferred = preflight_context(node->device->context);
+    if (deferred != ADBHID_OK)
+        return deferred;
+    if (node->hid_id == 0U) {
+        set_error(
+            ADBHID_ERR_BUSY, "node.registration",
+            "The Node's registration is not on the phone: it is staged in a batch or its last "
+            "step failed. adbhid_device_batch_end or adbhid_device_commit applies it.");
+        adb::detail::set_error_node(node->node_id);
+        return ADBHID_ERR_BUSY;
+    }
+    adb::transport::FeatureAnswer answer;
+    answer.report_id = static_cast<std::uint8_t>(report_id);
+    if (length != 0U) {
+        answer.bytes.assign(bytes, bytes + length);
+    }
+    const adbhid_result result =
+        node->device->transport->set_feature(node->hid_id, answer, control_timeout_ms);
+    if (result != ADBHID_OK) {
+        adb::detail::set_error_node(node->node_id);
+        return finish_transport_result(result, "node.feature",
+                                       "The agent did not accept the feature answer.");
+    }
+    // Keep the answer in the Node as well, so the registration it belongs to is rebuilt with it.
+    for (adb::transport::FeatureAnswer& held : node->features) {
+        if (held.report_id == answer.report_id) {
+            held = answer;
+            return ADBHID_OK;
+        }
+    }
+    node->features.push_back(std::move(answer));
+    return ADBHID_OK;
+}
+ADBHID_C_RESULT_CATCH("node.set_feature_answer")
 
 } // extern "C"

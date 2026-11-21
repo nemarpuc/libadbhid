@@ -1160,6 +1160,28 @@ Takes the oldest event the device side of the Node has produced: an Output repor
 
 **Returns:** ADBHID_OK with the event in *event (length is the bytes copied, zero for open and close); ADBHID_ERR_TIMEOUT when no event is waiting; ADBHID_ERR_PARAM for a null argument or an invalid Node; ADBHID_ERR_OVERFLOW when capacity is too small, with the event left queued and event->length set to the size needed. The queue holds 64 events per Node; older ones are dropped, and the call after a drop returns ADBHID_ERR_OVERFLOW once with event->length 0.
 
+#### adbhid_node_set_feature_answer
+
+```c
+adbhid_result adbhid_node_set_feature_answer(adbhid_node* node, uint32_t report_id, const uint8_t* bytes, size_t length, uint32_t control_timeout_ms);
+```
+
+Sets what the phone's GET_REPORT of one Feature report is answered with, on the uhid device of the Node. It replaces an answer given for the same report_id, in the placement or by an earlier call, and may be called at any time while the Node is open. The agent answers from what it holds, without a round trip; a report with no answer is answered with an error, never with a guess.
+
+- `node`: the Node.
+- `report_id`: the Report ID of the Feature report, 0 to 255.
+- `bytes`: the answer; it starts with the Report ID when the descriptor has them. May be null when `length` is 0.
+- `length`: the size of `bytes`, at most 4096.
+- `control_timeout_ms`: how long to wait for the agent's reply (required, nonzero).
+
+**Ownership:** Copies bytes. bytes starts with the Report ID when the descriptor has them; length is at most 4096 and may be zero.
+
+**Blocking:** Up to control_timeout_ms for the agent's reply.
+
+**Threads:** Context domain.
+
+**Returns:** ADBHID_OK; ADBHID_ERR_PARAM for a null or closed Node, a report_id above 255, or null bytes with a nonzero length; ADBHID_ERR_UNSET_FIELD for a zero control_timeout_ms; ADBHID_ERR_OVERFLOW for a length above 4096; ADBHID_ERR_BUSY when the Node's registration is not on the phone; ADBHID_ERR_STALL when the agent refuses it (it holds 16 answers for each uhid device); ADBHID_ERR_TIMEOUT, ADBHID_ERR_NO_DEVICE or ADBHID_ERR_IO as for any call that waits for the agent.
+
 #### adbhid_node_manifest
 
 ```c

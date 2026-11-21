@@ -312,6 +312,21 @@ public abstract class AdbNode : IDisposable
         }
     }
 
+    /// <summary>Sets what the phone's GET_REPORT of one Feature report is answered with. <paramref name="data"/> starts with the Report ID when the descriptor has them; it replaces an earlier answer for the same Report ID and may be given at any time while the Node is open.</summary>
+    public void SetFeatureAnswer(uint reportId, byte[] data, uint controlTimeoutMs = Native.ADBHID_CONTROL_TIMEOUT_MS)
+    {
+        var buffer = Marshal.AllocHGlobal(Math.Max(data.Length, 1));
+        try
+        {
+            Marshal.Copy(data, 0, buffer, data.Length);
+            AdbHidException.Check(Native.NodeSetFeatureAnswer(_node, reportId, buffer, (nuint)data.Length, controlTimeoutMs));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
     public void Battery(int strength) => AdbHidException.Check(Native.BatteryUpdate(_node, strength));
 
     public void Dispose()

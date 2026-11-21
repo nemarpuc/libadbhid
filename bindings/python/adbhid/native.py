@@ -90,6 +90,9 @@ ADBHID_OUTPUT_REPORT = 1
 ADBHID_OUTPUT_SET_REPORT = 2
 ADBHID_OUTPUT_OPEN = 3
 ADBHID_OUTPUT_CLOSE = 4
+ADBHID_REPORT_TYPE_FEATURE = 0
+ADBHID_REPORT_TYPE_OUTPUT = 1
+ADBHID_REPORT_TYPE_INPUT = 2
 
 
 class Node(c.Structure):
@@ -757,6 +760,7 @@ def load(path: Union[os.PathLike, str]) -> c.CDLL:
     declare("adbhid_node_close", [NodeP, c.POINTER(CommitTimeouts)], c.c_int32, "Closes a Node.")
     declare("adbhid_node_id", [NodeP], c.c_uint16, "The library's number for a Node: from 1, unique on its Device, never reused while the Device is open.")
     declare("adbhid_node_poll_output", [NodeP, c.POINTER(OutputEvent), c.POINTER(c.c_uint8), c.c_size_t], c.c_int32, "Takes the oldest event the device side of the Node has produced: an Output report (LEDs, rumble), a SET_REPORT, or an open or close of the input device.")
+    declare("adbhid_node_set_feature_answer", [NodeP, c.c_uint32, c.POINTER(c.c_uint8), c.c_size_t, c.c_uint32], c.c_int32, "Sets what the phone's GET_REPORT of one Feature report is answered with, on the uhid device of the Node.")
     declare("adbhid_node_manifest", [NodeP, c.POINTER(CapabilityManifest)], c.c_int32, "What a Node sends.")
     declare("adbhid_node_submit", [NodeP, c.c_uint32], c.c_int32, "Queues the Node's current state as a report.")
     declare("adbhid_node_submit_blocking", [NodeP, c.c_uint32], c.c_int32, "Sends reports until the Node's state has been delivered.")

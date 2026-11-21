@@ -214,6 +214,7 @@ void test_touchpad_button_only_and_mid_frame_guard();
 void test_pen_away_coordinates();
 void test_pen_switch();
 void test_raw_report_id_order();
+void test_raw_output_and_feature();
 void test_raw_report_table_report_id_rules();
 void test_raw_factory_bounds_before_allocation();
 void test_send_time_report_validation();

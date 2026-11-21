@@ -309,9 +309,18 @@ enum {
     ADBHID_OUTPUT_CLOSE = 4       /* the last reader closed it */
 };
 
+/* The report types of <linux/uhid.h> (enum uhid_report_type). */
+typedef int32_t adbhid_report_type;
+enum {
+    ADBHID_REPORT_TYPE_FEATURE = 0,
+    ADBHID_REPORT_TYPE_OUTPUT = 1,
+    ADBHID_REPORT_TYPE_INPUT = 2
+};
+
 /* One event from the device side of a Node (adbhid_node_poll_output). The bytes are copied to the
- * caller's buffer. report_type is the HID report type of a SET_REPORT (1 Input, 2 Output, 3
- * Feature) and of an Output report 2. */
+ * caller's buffer. report_type is an adbhid_report_type, the one the kernel gives: that of an
+ * Output report or a SET_REPORT (zero for open and close). report_id is the Report ID, or zero
+ * when the descriptor has none; the bytes start with it when it has one. */
 typedef struct adbhid_output_event {
     uint32_t struct_size;
     uint32_t reserved;
@@ -586,9 +595,12 @@ typedef struct adbhid_raw_report {
     uint32_t wire_length;
 } adbhid_raw_report;
 
-/* A descriptor of the caller's own. Android support is unknown, so it must be acknowledged. This
- * library sends Input reports only, so the two requires_* fields must be 0; an Output report the
- * device asks for still comes back through adbhid_node_poll_output. */
+/* A descriptor of the caller's own. Android support is unknown, so it must be acknowledged. A
+ * descriptor with Output items needs requires_output 1 (the reports come back through
+ * adbhid_node_poll_output); one with Feature items needs requires_feature_response 1 (the phone's
+ * GET_REPORT is answered from the Node's feature answers, which adbhid_node_set_feature_answer can
+ * change). A flag the descriptor does not use is refused, so each one says what the device needs.
+ * Only Input reports are described by the accepted-report table. */
 typedef struct adbhid_raw_options {
     uint32_t struct_size;
     uint32_t reserved;
@@ -597,8 +609,8 @@ typedef struct adbhid_raw_options {
     const adbhid_raw_report* reports;
     size_t report_count;
     uint32_t acknowledges_no_android_support; /* must be 1 */
-    uint32_t requires_output;                 /* must be 0 */
-    uint32_t requires_feature_response;       /* must be 0 */
+    uint32_t requires_output;                 /* 0 or 1 */
+    uint32_t requires_feature_response;       /* 0 or 1 */
 } adbhid_raw_options;
 
 typedef struct adbhid_report_capability {
@@ -1202,6 +1214,27 @@ ADBHID_API uint16_t ADBHID_CALL adbhid_node_id(const adbhid_node* node);
 ADBHID_API adbhid_result ADBHID_CALL adbhid_node_poll_output(adbhid_node* node,
                                                              adbhid_output_event* event,
                                                              uint8_t* buffer, size_t capacity);
+
+/* adbhid_node_set_feature_answer
+ * Sets what the phone's GET_REPORT of one Feature report is answered with, on the uhid device of
+ * the Node. It replaces an answer given for the same report_id, in the placement or by an earlier
+ * call, and may be called at any time while the Node is open. The agent answers from what it holds,
+ * without a round trip; a report with no answer is answered with an error, never with a guess.
+ * Ownership: Copies bytes. bytes starts with the Report ID when the descriptor has them; length is
+ * at most 4096 and may be zero.
+ * Blocking: Up to control_timeout_ms for the agent's reply.
+ * Synchronization: Context domain.
+ * Returns: ADBHID_OK; ADBHID_ERR_PARAM for a null or closed Node, a report_id above 255, or null
+ * bytes with a nonzero length; ADBHID_ERR_UNSET_FIELD for a zero control_timeout_ms;
+ * ADBHID_ERR_OVERFLOW for a length above 4096; ADBHID_ERR_BUSY when the Node's registration is not
+ * on the phone; ADBHID_ERR_STALL when the agent refuses it (it holds 16 answers for each uhid
+ * device); ADBHID_ERR_TIMEOUT, ADBHID_ERR_NO_DEVICE or ADBHID_ERR_IO as for any call that waits for
+ * the agent. */
+ADBHID_API adbhid_result ADBHID_CALL adbhid_node_set_feature_answer(adbhid_node* node,
+                                                                    uint32_t report_id,
+                                                                    const uint8_t* bytes,
+                                                                    size_t length,
+                                                                    uint32_t control_timeout_ms);
 
 /* adbhid_node_manifest
  * What a Node sends.

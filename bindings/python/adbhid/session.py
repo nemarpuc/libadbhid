@@ -249,6 +249,17 @@ class Node:
         self._check(result)
         return Output(event.kind, event.report_type, event.report_id, bytes(buffer[:event.length]))
 
+    def set_feature_answer(self, report_id: int, data: bytes = b"",
+                           timeout_ms: int = n.ADBHID_CONTROL_TIMEOUT_MS) -> None:
+        """What the phone's GET_REPORT of one Feature report is answered with.
+
+        ``data`` starts with the Report ID when the descriptor has them. It replaces an earlier
+        answer for the same ``report_id`` and may be given at any time while the Node is open.
+        """
+        buffer = (c.c_uint8 * max(len(data), 1)).from_buffer_copy(data.ljust(max(len(data), 1), b"\0"))
+        self._check(self._library.adbhid_node_set_feature_answer(
+            self.raw, report_id, buffer, len(data), timeout_ms))
+
     def battery(self, strength: int) -> None:
         self._check(self._library.adbhid_battery_update(self.raw, strength))
 
