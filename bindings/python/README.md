@@ -2,7 +2,8 @@
 
 This wheel contains only Python code: the literal `ctypes` declarations of the libadbhid C ABI
 (`adbhid.native`), the values of the C `adbhid_*_init` functions (`adbhid.initial`) and owning objects
-(`adbhid.Session`). It deliberately contains no `.so`, `.dll` or `.dylib`. Install the
+(`adbhid.Session`). It deliberately
+contains no `.so`, `.dll`, `.dylib`, or other native binary. Install the
 matching libadbhid shared distribution separately, then pass its exact path to `adbhid.load(path)` or
 `adbhid.Session(path)`. The binding never guesses a native-library path.
 

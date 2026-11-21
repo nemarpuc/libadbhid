@@ -933,7 +933,7 @@ jobs:
             mapfile -t shipped_libraries < <(
               find "$root/lib" -maxdepth 1 -type f -name '*.so*' -print | sort
             )
-            test "${#shipped_libraries[@]}" -eq 2
+            test "${#shipped_libraries[@]}" -eq 1
             python tools/release/glibc_versions.py \
               --root "$root" \
               --output "build/linux-archive-check/${name%.tar.gz}.glibc.json" \
