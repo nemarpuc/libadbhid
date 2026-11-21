@@ -199,7 +199,7 @@ What each profile derives for you and what you specify is in [PROFILES.md](docs/
   built-in/external classification were checked on one Samsung tablet (SM-X730) from Linux through
   USB debugging ([TARGET_MATRIX.md](docs/TARGET_MATRIX.md)). The profiles themselves were verified on
   a phone through libaoahid's transport; they use the same descriptors here.
-- This library has no release yet.
+- Release 0.1.0 is the first release.
 - Every unit and `sim` test runs in CI against a deterministic fake adb server, and the agent runs
   against a fake uhid device, with ASan, UBSan, and ThreadSanitizer builds and a coverage floor
   ([VERIFICATION.md](docs/VERIFICATION.md)).

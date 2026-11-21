@@ -1,6 +1,6 @@
 [package]
 name = "adbhid-sys"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2021"
 description = "Literal Rust FFI declarations for the libadbhid C ABI"
 license = "MIT"

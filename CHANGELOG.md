@@ -6,8 +6,12 @@ is dated and states whether the release was verified on hardware.
 
 ## [Unreleased]
 
-Not released yet; no version has been chosen. **Not hardware-verified** as a whole: see
-[docs/TARGET_MATRIX.md](docs/TARGET_MATRIX.md#recorded-results) for what has run on a phone.
+## [0.1.0] - 2026-11-22
+
+First release. Partially hardware-verified: the transport (agent push and start, uhid create and
+destroy, clean shutdown) and the built-in/external classification were checked on one Samsung
+tablet (SM-X730); see [docs/TARGET_MATRIX.md](docs/TARGET_MATRIX.md#recorded-results) for what has run
+on a phone.
 
 ### Added
 

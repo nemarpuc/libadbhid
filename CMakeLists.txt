@@ -2,7 +2,7 @@
 # Copyright (c) 2026 libadbhid contributors
 cmake_minimum_required(VERSION 3.20)
 
-project(libadbhid VERSION 0.0.0
+project(libadbhid VERSION 0.1.0
     DESCRIPTION "Host-side library that creates HID input devices on an Android device over adb"
     HOMEPAGE_URL "https://github.com/nemarpuc/libadbhid"
     LANGUAGES C CXX)

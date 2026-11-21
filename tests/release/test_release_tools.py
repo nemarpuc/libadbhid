@@ -718,10 +718,10 @@ Cflags: -I${includedir}
 
 class DryRunTests(unittest.TestCase):
     def test_dry_run_version_is_the_newest_dated_changelog_section(self) -> None:
-        # Before the first release the changelog has no dated section, and a dry run
-        # refuses to guess a version.
-        with self.assertRaisesRegex(validate_release.ValidationError, "no dated release section"):
-            validate_release.newest_dated_version(REPOSITORY)
+        self.assertEqual(
+            validate_release.newest_dated_version(REPOSITORY),
+            next(iter(validate_release.source_versions(REPOSITORY).values())),
+        )
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             changelog = root / "CHANGELOG.md"

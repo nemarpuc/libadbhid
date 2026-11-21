@@ -86,7 +86,7 @@ extern "C" {
 #endif
 
 #define ADBHID_VERSION_MAJOR 0
-#define ADBHID_VERSION_MINOR 0
+#define ADBHID_VERSION_MINOR 1
 #define ADBHID_VERSION_PATCH 0
 
 typedef struct adbhid_context adbhid_context;
