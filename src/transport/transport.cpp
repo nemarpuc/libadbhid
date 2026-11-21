@@ -383,27 +383,27 @@ void Runtime::remove(Device* device) noexcept {
 }
 
 adbhid_result Runtime::poll(const std::uint32_t timeout_ms) noexcept {
-    std::vector<net::Socket*> sockets;
+    // Native handles are copied under the lock: a Device may be destroyed while this thread waits.
+    std::vector<std::intptr_t> handles;
     std::vector<Device*> snapshot;
     try {
         const std::lock_guard<std::mutex> lock(devices_mutex_);
         snapshot = devices_;
-        sockets.reserve(snapshot.size() + 1U);
-        sockets.push_back(&wake_reader_);
+        handles.reserve(snapshot.size() + 1U);
+        handles.push_back(wake_reader_.native());
         for (Device* device : snapshot) {
-            sockets.push_back(&device->socket_);
+            handles.push_back(device->socket_.native());
         }
     } catch (...) {
         record_error(ADBHID_ERR_INTERNAL);
         return ADBHID_ERR_INTERNAL;
     }
-    std::vector<const net::Socket*> view(sockets.begin(), sockets.end());
-    std::unique_ptr<bool[]> ready(new (std::nothrow) bool[view.size()]());
+    std::unique_ptr<bool[]> ready(new (std::nothrow) bool[handles.size()]());
     if (!ready) {
         record_error(ADBHID_ERR_INTERNAL);
         return ADBHID_ERR_INTERNAL;
     }
-    const int count = net::wait_readable(view.data(), ready.get(), view.size(), timeout_ms);
+    const int count = net::wait_readable(handles.data(), ready.get(), handles.size(), timeout_ms);
     if (count <= 0) {
         return ADBHID_OK;
     }

@@ -58,7 +58,7 @@ bool make_wake_pair(Socket* reader, Socket* writer) noexcept;
 
 /* Waits until one of the sockets is readable. Fills ready[i] for each. Returns the number ready,
  * 0 on timeout, or -1 on error. */
-int wait_readable(const Socket* const* sockets, bool* ready, std::size_t count,
+int wait_readable(const std::intptr_t* handles, bool* ready, std::size_t count,
                   std::uint32_t timeout_ms) noexcept;
 
 } // namespace adb::net

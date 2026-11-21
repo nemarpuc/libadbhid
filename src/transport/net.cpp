@@ -379,7 +379,7 @@ bool make_wake_pair(Socket* reader, Socket* writer) noexcept {
     return true;
 }
 
-int wait_readable(const Socket* const* sockets, bool* ready, const std::size_t count,
+int wait_readable(const std::intptr_t* handles, bool* ready, const std::size_t count,
                   const std::uint32_t timeout_ms) noexcept {
     std::vector<PollFd> fds;
     try {
@@ -389,7 +389,7 @@ int wait_readable(const Socket* const* sockets, bool* ready, const std::size_t c
     }
     for (std::size_t i = 0U; i < count; ++i) {
         fds[i] = PollFd{};
-        fds[i].fd = static_cast<NativeSocket>(sockets[i]->native());
+        fds[i].fd = static_cast<NativeSocket>(handles[i]);
         fds[i].events = POLLIN;
     }
     int result = 0;

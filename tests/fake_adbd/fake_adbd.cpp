@@ -73,7 +73,7 @@ bool write_text(socket_t s, const std::string& text) {
 }
 
 std::string hex4(std::size_t value) {
-    char buffer[8];
+    char buffer[32];
     std::snprintf(buffer, sizeof(buffer), "%04zx", value);
     return buffer;
 }
