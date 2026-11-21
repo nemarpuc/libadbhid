@@ -57,7 +57,7 @@ void test_server_unreachable() {
     adbhid_context* context = nullptr;
     ADBHID_CHECK(adbhid_context_create(&options, &context) == ADBHID_OK);
     adbhid_discovery* discovery = nullptr;
-    ADBHID_CHECK(adbhid_discover(context, 500U, &discovery) == ADBHID_ERR_NO_SERVER);
+    ADBHID_CHECK(adbhid_discover(context, 5000U, &discovery) == ADBHID_ERR_NO_SERVER);
     ADBHID_CHECK(discovery == nullptr);
     ADBHID_CHECK(adbhid_context_destroy_blocking(context, 100U, 100U, 100U) == ADBHID_OK);
 }

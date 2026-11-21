@@ -112,13 +112,13 @@ The Python (`bindings/python`), C# (`bindings/csharp`), and Rust
 
 ## Licenses {#licenses}
 
-`libadbhid` is released under the MIT License ([LICENSE](../LICENSE)). Every
+`libadbhid` is released under the MIT License (`LICENSE` in the repository root). Every
 tracked C, C++, Python, C#, Rust, and shell source file carries an
 `SPDX-License-Identifier: MIT` header, verified by
 `tools/check_license_headers.py`.
 
 The library has no third-party runtime dependency, so no archive carries third-party
-code or license text; [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) lists what
+code or license text; `THIRD_PARTY_NOTICES.md` lists what
 is used only at build and test time.
 
 | Component | License | Files in repository / binary archive |

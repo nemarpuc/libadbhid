@@ -95,7 +95,9 @@ std::vector<std::uint8_t> frame(std::uint8_t type, std::uint8_t node,
                                 const std::vector<std::uint8_t>& payload) {
     std::vector<std::uint8_t> bytes(ADBHID_FRAME_HEADER_BYTES);
     adbhid_frame_write_header(bytes.data(), type, node, payload.size());
-    bytes.insert(bytes.end(), payload.begin(), payload.end());
+    bytes.resize(bytes.size() + payload.size());
+    std::copy(payload.begin(), payload.end(),
+              bytes.end() - static_cast<std::ptrdiff_t>(payload.size()));
     return bytes;
 }
 
@@ -634,7 +636,9 @@ bool Server::push_output(std::uint8_t node, std::uint8_t kind, std::uint8_t repo
         return false;
     }
     std::vector<std::uint8_t> payload{kind, report_type, report_id, 0U};
-    payload.insert(payload.end(), bytes.begin(), bytes.end());
+    payload.resize(payload.size() + bytes.size());
+    std::copy(bytes.begin(), bytes.end(),
+              payload.end() - static_cast<std::ptrdiff_t>(bytes.size()));
     return impl_->agent_send(s, frame(ADBHID_FRAME_OUTPUT, node, payload));
 }
 

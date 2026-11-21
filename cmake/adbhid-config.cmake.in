@@ -52,6 +52,21 @@ if(_ADBHID_REQUEST_SHARED AND _ADBHID_HAS_SHARED)
 endif()
 
 set(_ADBHID_STATIC_DEPENDENCY_FOUND TRUE)
+if(_ADBHID_REQUEST_STATIC AND _ADBHID_HAS_STATIC)
+  # FindThreads needs C or CXX. A consumer with neither cannot link anything,
+  # so it only gets an empty placeholder target for the exported interface.
+  get_property(_ADBHID_LANGUAGES GLOBAL PROPERTY ENABLED_LANGUAGES)
+  if("C" IN_LIST _ADBHID_LANGUAGES OR "CXX" IN_LIST _ADBHID_LANGUAGES)
+    include(CMakeFindDependencyMacro)
+    find_dependency(Threads)
+    if(NOT Threads_FOUND)
+      set(_ADBHID_STATIC_DEPENDENCY_FOUND FALSE)
+    endif()
+  elseif(NOT TARGET Threads::Threads)
+    add_library(Threads::Threads INTERFACE IMPORTED)
+  endif()
+  unset(_ADBHID_LANGUAGES)
+endif()
 if(_ADBHID_REQUEST_STATIC AND _ADBHID_HAS_STATIC AND
    _ADBHID_STATIC_DEPENDENCY_FOUND)
   include("${CMAKE_CURRENT_LIST_DIR}/adbhid-static-targets.cmake")

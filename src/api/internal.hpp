@@ -463,19 +463,6 @@ inline adbhid_context* serialization_context(const adbhid_node* node) noexcept {
     return node != nullptr && !node->closed ? serialization_context(node->device) : nullptr;
 }
 
-inline adbhid_context* serialization_context(const adbhid_channel* channel) noexcept {
-    return channel != nullptr ? serialization_context(channel->device) : nullptr;
-}
-
-// Channel reads and writes belong to the Context domain only in caller-poll mode.
-inline adbhid_context* serialization_context_caller_poll(const adbhid_channel* channel) noexcept {
-    adbhid_context* context = serialization_context(channel);
-    if (context != nullptr && context->options.event_mode != ADBHID_EVENT_CALLER_POLL) {
-        return nullptr;
-    }
-    return context;
-}
-
 } // namespace adb::detail
 
 #define ADBHID_SERIALIZED(context_expr, api)                                                       \
