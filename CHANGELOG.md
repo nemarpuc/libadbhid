@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to libadbhid are recorded here. This project follows
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). A release section
+is dated and states whether the release was verified on hardware.
+
+## [Unreleased]
+
+Not released yet; no version has been chosen. **Not hardware-verified** as a whole: see
+[docs/TARGET_MATRIX.md](docs/TARGET_MATRIX.md#recorded-results) for what has run on a phone.
+
+### Added
+
+- A C++20 library that presents HID devices to an Android phone through `uhid`, reached over the adb server, behind a
+  stable C ABI (`adbhid.h`) with a header-only C++ facade (`adbhid.hpp`). It is the sibling of libaoahid: the profiles,
+  the descriptor generator, the registration model (Nodes with the same registration are one uhid device) and the
+  bindings are the same design; only the transport differs.
+- The agent (`agent/main.c`, about 10 KB for each of `arm64-v8a`, `armeabi-v7a`, `x86_64` and `x86`): built with the
+  NDK, embedded in the library, pushed to the phone through `sync:` and run through `shell,v2:`. It exits and destroys
+  its devices when the connection closes. The frames between library and agent are in `proto/adbhid_frames.h`.
+- The identity of a device (name, bus, vendor, product, version, country, phys, uniq) is part of the Node's placement,
+  so a program chooses what Android sees, including `BUS_I2C` for a built-in device
+  ([docs/PROTOCOL.md](docs/PROTOCOL.md#built-in-or-external)).
+- Output reports, `SET_REPORT`, open and close events come back through `adbhid_node_poll_output`; `GET_REPORT` is
+  answered from the Feature values given in the placement.
+- Profiles: Keyboard, Mouse, Touchscreen, Touchpad, Pen, Digitizer, Gamepad, Toggle, Raw, and the battery report.
+- Python, C# and Rust bindings generated from the header, with owning `Session`, `AdbSession` and `Context` types; the
+  Python and Rust tests run against a fake adb server (`tests/fake_adbd/`).
+- Tests: unit, sim (the fake adb server), the real agent against a stand-in for `/dev/uhid`, the C and C++ ABI, golden
+  descriptors, package layout; CI for Linux (glibc and musl), Windows and macOS.
+- Documentation in `docs/`, generated API reference (`tools/docs/generate_api_reference.py`).
+
+### Hardware
+
+- One Samsung Galaxy Tab S11 (Android 16): the agent runs from `/data/local/tmp`, creates a uhid keyboard, and Android
+  lists it as external for `bus` 3 and as built-in for `bus` 0x18. Nothing else has run on a phone.

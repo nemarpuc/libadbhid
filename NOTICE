@@ -1,0 +1,22 @@
+libadbhid
+Copyright (c) 2026 libadbhid contributors
+
+Summary: libadbhid is MIT and has no third-party runtime dependency. Details follow.
+
+This distribution includes software developed by the libadbhid contributors
+and is licensed under the MIT License. The complete license text is in LICENSE.
+
+The library talks to the adb server over a TCP socket and links nothing from
+the Android Debug Bridge. The agent that runs on the phone is first-party C code
+built with the Android NDK; it links the phone's own C library (bionic) at run
+time and contains no code from the NDK beyond what the compiler's runtime adds
+under the NDK's license terms. Neither adb nor the NDK is redistributed in any
+release asset.
+
+Every first-party source file in this repository carries an
+SPDX-License-Identifier: MIT tag and copyright line of its own, so a file
+copied out of the repository remains identifiable without the root LICENSE.
+The release SBOM (libadbhid-X.Y.Z.spdx.json), and the SPDX document inside
+each archive, record the license of each packaged file individually.
+
+SPDX-License-Identifier: MIT

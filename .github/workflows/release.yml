@@ -1,0 +1,1411 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  # A dry run builds, packages, assembles, and checks the complete release
+  # without a tag and publishes nothing: no GitHub Release and no registry
+  # upload. The assembled dist/ is kept as a workflow artifact instead.
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and check the release without publishing it (only true is accepted)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  ADBHID_EXPECTED_REPOSITORY: nemarpuc/libadbhid
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release tag and metadata
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+      epoch: ${{ steps.metadata.outputs.epoch }}
+      source_sha: ${{ steps.metadata.outputs.source_sha }}
+      dry_run: ${{ steps.metadata.outputs.dry_run }}
+    steps:
+      - name: Check out source and tag history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.13'
+
+      - name: Verify tag target and release versions
+        id: metadata
+        shell: bash
+        env:
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "$ADBHID_EXPECTED_REPOSITORY"
+          if test "$GITHUB_EVENT_NAME" = push; then
+            test "$GITHUB_REF_TYPE" = tag
+            dry_run=false
+            source_commit="$(git rev-parse "${GITHUB_REF_NAME}^{commit}")"
+            test "$source_commit" = "$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          elif test "$GITHUB_EVENT_NAME" = workflow_dispatch; then
+            if test "$DRY_RUN_INPUT" != true; then
+              echo 'A dispatched run is always a dry run; only a pushed v* tag publishes.' >&2
+              exit 1
+            fi
+            dry_run=true
+            source_commit="$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          else
+            echo "unsupported event $GITHUB_EVENT_NAME" >&2
+            exit 1
+          fi
+          python tools/check_input_provenance.py
+          python tools/check_public_contracts.py
+          python tests/release/test_release_tools.py
+          if test "$dry_run" = false; then
+            python tools/release/validate_release.py --tag "${GITHUB_REF_NAME}" --notes-out build/release-notes.md
+            version="${GITHUB_REF_NAME#v}"
+          else
+            python tools/release/validate_release.py --dry-run \
+              --notes-out build/release-notes.md --version-out build/release-version
+            version="$(cat build/release-version)"
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          python tools/symbol-lint/symbol_lint.py --header include/adbhid.h
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'epoch=%s\n' "$(git show -s --format=%ct "$source_commit")" >> "$GITHUB_OUTPUT"
+          printf 'source_sha=%s\n' "$source_commit" >> "$GITHUB_OUTPUT"
+          printf 'dry_run=%s\n' "$dry_run" >> "$GITHUB_OUTPUT"
+          if test "$dry_run" = true; then
+            {
+              echo '## Release dry run'
+              echo
+              echo "No tag: version \`$version\` is taken from the newest dated CHANGELOG.md section,"
+              echo 'and every version file was checked against it.'
+              echo "Source commit \`$source_commit\`. Nothing is published; the assembled"
+              echo 'release is uploaded as the `release-dist` workflow artifact.'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  agents:
+    name: Build the Android agents
+    needs: validate
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # One job builds all four so every platform archive embeds byte-identical agents.
+      - name: Build the agent for every ABI with the runner's Android NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            cmake -S agent -B "build/agent-$abi" -G Ninja \
+              -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
+              -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-26 \
+              -DCMAKE_BUILD_TYPE=MinSizeRel
+            cmake --build "build/agent-$abi"
+            mkdir -p "build/agents/$abi"
+            cp "build/agent-$abi/adbhid_agent" "build/agents/$abi/"
+          done
+          find build/agents -type f -exec sha256sum {} +
+
+      - name: Upload the agents
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: agents
+          path: build/agents
+          if-no-files-found: error
+          compression-level: 0
+
+  build:
+    name: ${{ matrix.name }} release packages
+    needs: [validate, agents]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86-64 (Ubuntu 22.04 glibc)
+            os: ubuntu-22.04
+            platform: linux
+            arch: x86_64
+            qualifier: ubuntu22.04
+            generator: Ninja
+            elf_machine: Advanced Micro Devices X86-64
+          - name: Linux AArch64 (Ubuntu 22.04 glibc)
+            os: ubuntu-22.04-arm
+            platform: linux
+            arch: aarch64
+            qualifier: ubuntu22.04
+            generator: Ninja
+            elf_machine: AArch64
+          - name: macOS ARM64
+            os: macos-15
+            platform: macos
+            arch: arm64
+          - name: macOS x86-64
+            os: macos-15-intel
+            platform: macos
+            arch: x86_64
+          - name: Windows x64
+            os: windows-2025-vs2026
+            platform: windows
+            arch: x86_64
+            generator: Visual Studio 18 2026
+            cmake_arch: x64
+            coff_machine: IMAGE_FILE_MACHINE_AMD64
+          - name: Windows ARM64
+            os: windows-11-vs2026-arm
+            platform: windows
+            arch: arm64
+            generator: Visual Studio 18 2026
+            cmake_arch: ARM64
+            coff_machine: IMAGE_FILE_MACHINE_ARM64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      SOURCE_DATE_EPOCH: ${{ needs.validate.outputs.epoch }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.13'
+
+      - name: Download the agents
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: agents
+          path: build/agents
+
+      - name: Install Linux build tools
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential \
+            ninja-build \
+            pkg-config
+
+      - name: Build and install real Linux libraries
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # One build tree and one install carry both flavours; the archive
+          # made from it is the only binary asset for this target.
+          cmake -S . -B build/release -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DADBHID_AGENT_DIR="$PWD/build/agents" \
+            -DADBHID_BUILD_SHARED:BOOL=ON \
+            -DADBHID_BUILD_STATIC:BOOL=ON \
+            -DADBHID_BUILD_TESTS:BOOL=OFF \
+            -DADBHID_BUILD_EXAMPLES:BOOL=OFF \
+            -DCMAKE_INSTALL_RPATH='$ORIGIN' \
+            -DCMAKE_INSTALL_LIBDIR=lib
+          cmake --build build/release --parallel
+          cmake --install build/release --prefix build/stage
+          for component in shared static; do
+            test -f "build/stage/lib/cmake/adbhid/adbhid-$component-targets.cmake"
+          done
+
+      - name: Verify real Linux libraries, ABI, and installed consumers
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          library=build/release/libadbhid.so.${{ needs.validate.outputs.version }}
+          mapfile -t glibc_inputs < <(
+            find build/stage/lib -maxdepth 1 -type f -name '*.so*' -print | sort
+          )
+          test "${#glibc_inputs[@]}" -gt 0
+          python tools/release/glibc_versions.py \
+            --root build/stage \
+            --output build/stage/share/doc/libadbhid/glibc-requirements.json \
+            --maximum GLIBC_2.35 \
+            "${glibc_inputs[@]}"
+          require_elf_machine() {
+            local binary="$1"
+            local expected="$2"
+            local -a machines=()
+            mapfile -t machines < <(
+              readelf -h "$binary" | sed -n 's/^[[:space:]]*Machine:[[:space:]]*//p'
+            )
+            if test "${#machines[@]}" -eq 0; then
+              echo "$binary has no inspected ELF Machine entry" >&2
+              return 1
+            fi
+            local machine
+            for machine in "${machines[@]}"; do
+              if test "$machine" != "$expected"; then
+                echo "$binary contains ELF Machine '$machine', expected '$expected'" >&2
+                return 1
+              fi
+            done
+          }
+          mapfile -t architecture_inputs < <(
+            find build/stage/lib -maxdepth 1 -type f \
+              \( -name '*.a' -o -name '*.so' -o -name '*.so.*' \) -print | sort -u
+          )
+          test "${#architecture_inputs[@]}" -gt 0
+          for binary in "${architecture_inputs[@]}"; do
+            require_elf_machine "$binary" '${{ matrix.elf_machine }}'
+          done
+          test -f build/stage/lib/libadbhid_static.a
+          readelf -d build/stage/lib/libadbhid.so.${{ needs.validate.outputs.version }} \
+            | grep -E '(RPATH|RUNPATH)' | grep -F '[$ORIGIN]'
+          python tools/symbol-lint/symbol_lint.py --header include/adbhid.h --binary "$library"
+          # Both components come from the same install: each consumer states
+          # the flavour it must have linked.
+          cmake -S tools/release/consumer -B build/consumer-shared -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PWD/build/stage" \
+            -DADBHID_FIND_COMPONENTS=shared \
+            -DADBHID_CONSUMER_EXPECTED_TYPE=SHARED_LIBRARY
+          cmake --build build/consumer-shared --parallel
+          LD_LIBRARY_PATH="$PWD/build/stage/lib" ./build/consumer-shared/adbhid_consumer
+          readelf -d build/consumer-shared/adbhid_consumer | grep -F 'Shared library: [libadbhid.so.0]'
+          cmake -S tools/release/consumer -B build/consumer-static -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=TRUE \
+            -DCMAKE_PREFIX_PATH="$PWD/build/stage" \
+            -DADBHID_FIND_COMPONENTS=static \
+            -DADBHID_CONSUMER_TARGET=adbhid::adbhid_static \
+            -DADBHID_CONSUMER_EXPECTED_TYPE=STATIC_LIBRARY
+          cmake --build build/consumer-static --parallel
+          LD_LIBRARY_PATH="$PWD/build/stage/lib" ./build/consumer-static/adbhid_consumer
+          if readelf -d build/consumer-static/adbhid_consumer | grep -F 'libadbhid.so'; then
+            echo 'static consumer loads the libadbhid shared object' >&2
+            exit 1
+          fi
+          cmake -S tools/release/consumer -B build/consumer-both -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=TRUE \
+            -DCMAKE_PREFIX_PATH="$PWD/build/stage" \
+            '-DADBHID_FIND_COMPONENTS=shared;static' \
+            -DADBHID_CONSUMER_TARGET=adbhid::adbhid_static \
+            -DADBHID_CONSUMER_EXPECTED_TYPE=STATIC_LIBRARY \
+            '-DADBHID_CONSUMER_REQUIRED_TARGETS=adbhid::adbhid;adbhid::cpp;adbhid::cpp_static'
+          cmake --build build/consumer-both --parallel
+          LD_LIBRARY_PATH="$PWD/build/stage/lib" ./build/consumer-both/adbhid_consumer
+          cmake -S tools/release/consumer -B build/consumer-default -G Ninja \
+            -DCMAKE_PREFIX_PATH="$PWD/build/stage" \
+            -DADBHID_CONSUMER_EXPECTED_TYPE=SHARED_LIBRARY
+          if cmake -S tools/release/consumer -B build/consumer-unknown -G Ninja \
+              -DCMAKE_PREFIX_PATH="$PWD/build/stage" \
+              -DADBHID_FIND_COMPONENTS=unknown; then
+            echo 'package accepted an unknown component' >&2
+            exit 1
+          fi
+
+          relocated_parent="$(mktemp -d "$PWD/build/pkgconfig-relocated.XXXXXX")"
+          relocated="$relocated_parent/package"
+          mkdir -p "$relocated"
+          cp -a build/stage/. "$relocated/"
+          pc_dir="$relocated/lib/pkgconfig"
+          for module in adbhid adbhid-static; do
+            prefix="$(env PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$pc_dir" \
+              pkg-config --variable=prefix "$module")"
+            test "$(realpath -m "$prefix")" = "$(realpath "$relocated")"
+            mode=()
+            if test "$module" = adbhid-static; then mode=(--static); fi
+            cflags="$(env PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$pc_dir" \
+              pkg-config "${mode[@]}" --cflags "$module")"
+            libraries="$(env PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$pc_dir" \
+              pkg-config "${mode[@]}" --libs "$module")"
+            case "$cflags $libraries" in
+              *"$PWD/build/stage"*)
+                echo "$module pkg-config flags retain a build/install prefix" >&2
+                exit 1
+                ;;
+            esac
+            read -r -a cflag_array <<<"$cflags"
+            read -r -a library_array <<<"$libraries"
+            cc "${cflag_array[@]}" tools/release/consumer/main.c \
+              -o "$relocated_parent/consumer-$module" "${library_array[@]}"
+            LD_LIBRARY_PATH="$relocated/lib" "$relocated_parent/consumer-$module"
+          done
+          if readelf -d "$relocated_parent/consumer-adbhid-static" | grep -F 'libadbhid.so'; then
+            echo 'pkg-config static consumer loads the libadbhid shared object' >&2
+            exit 1
+          fi
+
+      - name: Package Linux distribution
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          compiler="$(c++ --version | head -n 1)"
+          cmake_version="$(cmake --version | head -n 1)"
+          glibc_maximum="$(python -c \
+            'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["maximum_required"])' \
+            build/stage/share/doc/libadbhid/glibc-requirements.json)"
+          python tools/release/package_release.py \
+            --source-root . \
+            --stage build/stage \
+            --out-dir out \
+            --base-name "libadbhid-${{ needs.validate.outputs.version }}-linux-${{ matrix.arch }}-${{ matrix.qualifier }}" \
+            --version '${{ needs.validate.outputs.version }}' \
+            --platform linux \
+            --arch '${{ matrix.arch }}' \
+            --source-sha '${{ needs.validate.outputs.source_sha }}' \
+            --created-epoch '${{ needs.validate.outputs.epoch }}' \
+            --build-metadata "runner_image=${ImageOS:-unknown}" \
+            --build-metadata "runner_image_version=${ImageVersion:-unknown}" \
+            --build-metadata "compiler=$compiler" \
+            --build-metadata "cmake=$cmake_version" \
+            --build-metadata 'glibc_baseline=ubuntu-22.04-glibc-2.35' \
+            --build-metadata "glibc_maximum_required=$glibc_maximum"
+          test "$(find out -maxdepth 1 -type f | wc -l)" -eq 1
+
+      - name: Prepare macOS build tools
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v ninja >/dev/null || brew install ninja
+          command -v pkg-config >/dev/null || brew install pkgconf
+
+      - name: Build and install real macOS libraries
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # One build tree and one install carry both flavours.
+          cmake -S . -B build/release -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DCMAKE_OSX_ARCHITECTURES='${{ matrix.arch }}' \
+            -DADBHID_AGENT_DIR="$PWD/build/agents" \
+            -DADBHID_BUILD_SHARED:BOOL=ON \
+            -DADBHID_BUILD_STATIC:BOOL=ON \
+            -DADBHID_BUILD_TESTS:BOOL=OFF \
+            -DADBHID_BUILD_EXAMPLES:BOOL=OFF \
+            -DCMAKE_INSTALL_RPATH='@loader_path' \
+            -DCMAKE_INSTALL_LIBDIR=lib
+          cmake --build build/release --parallel
+          cmake --install build/release --prefix build/stage
+          for component in shared static; do
+            test -f "build/stage/lib/cmake/adbhid/adbhid-$component-targets.cmake"
+          done
+
+      - name: Verify real macOS libraries, ABI, and installed consumers
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          arch='${{ matrix.arch }}'
+          library=""
+          for file in build/stage/lib/*.dylib build/stage/lib/*.a; do
+            test -e "$file" || continue
+            test -L "$file" && continue
+            test "$(lipo -archs "$file")" = "$arch"
+            case "$file" in
+              *.dylib)
+                # Ad-hoc signed, as Apple Silicon requires; not notarized.
+                codesign --force --sign - "$file"
+                codesign --verify --strict "$file"
+                test "$(vtool -show-build "$file" | awk '/minos/ { print $2; exit }')" = 11.0
+                # Every dependency is another library of this package (by
+                # @rpath) or an OS library; no build-machine path remains.
+                otool -L "$file" | tail -n +2 | awk '{ print $1 }' | while read -r dependency; do
+                  case "$dependency" in
+                    @rpath/libadbhid.0.dylib|/usr/lib/*|/System/Library/*) ;;
+                    *) echo "$file depends on $dependency" >&2; exit 1 ;;
+                  esac
+                done
+                ;;
+            esac
+          done
+          test -f build/stage/lib/libadbhid_static.a
+          for file in build/stage/lib/libadbhid.*.*.*.dylib; do
+            library="$file"
+          done
+          test -f "$library"
+          otool -l "$library" | grep -A2 LC_RPATH | grep -F 'path @loader_path '
+          python tools/symbol-lint/symbol_lint.py --header include/adbhid.h --binary "$library"
+          # Both components come from the same install: each consumer states
+          # the flavour it must have linked.
+          cmake -S tools/release/consumer -B build/consumer-shared -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PWD/build/stage" \
+            -DADBHID_FIND_COMPONENTS=shared \
+            -DADBHID_CONSUMER_EXPECTED_TYPE=SHARED_LIBRARY
+          cmake --build build/consumer-shared --parallel
+          DYLD_LIBRARY_PATH="$PWD/build/stage/lib" ./build/consumer-shared/adbhid_consumer
+          otool -L build/consumer-shared/adbhid_consumer | grep -F '@rpath/libadbhid.0.dylib'
+          cmake -S tools/release/consumer -B build/consumer-static -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=TRUE \
+            -DCMAKE_PREFIX_PATH="$PWD/build/stage" \
+            -DADBHID_FIND_COMPONENTS=static \
+            -DADBHID_CONSUMER_TARGET=adbhid::adbhid_static \
+            -DADBHID_CONSUMER_EXPECTED_TYPE=STATIC_LIBRARY
+          cmake --build build/consumer-static --parallel
+          DYLD_LIBRARY_PATH="$PWD/build/stage/lib" ./build/consumer-static/adbhid_consumer
+          if otool -L build/consumer-static/adbhid_consumer | tail -n +2 | grep -F 'libadbhid'; then
+            echo 'static consumer loads the libadbhid shared library' >&2
+            exit 1
+          fi
+          cmake -S tools/release/consumer -B build/consumer-both -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=TRUE \
+            -DCMAKE_PREFIX_PATH="$PWD/build/stage" \
+            '-DADBHID_FIND_COMPONENTS=shared;static' \
+            -DADBHID_CONSUMER_TARGET=adbhid::adbhid_static \
+            -DADBHID_CONSUMER_EXPECTED_TYPE=STATIC_LIBRARY \
+            '-DADBHID_CONSUMER_REQUIRED_TARGETS=adbhid::adbhid;adbhid::cpp;adbhid::cpp_static'
+          cmake --build build/consumer-both --parallel
+          DYLD_LIBRARY_PATH="$PWD/build/stage/lib" ./build/consumer-both/adbhid_consumer
+          cmake -S tools/release/consumer -B build/consumer-default -G Ninja \
+            -DCMAKE_PREFIX_PATH="$PWD/build/stage" \
+            -DADBHID_CONSUMER_EXPECTED_TYPE=SHARED_LIBRARY
+          if cmake -S tools/release/consumer -B build/consumer-unknown -G Ninja \
+              -DCMAKE_PREFIX_PATH="$PWD/build/stage" \
+              -DADBHID_FIND_COMPONENTS=unknown; then
+            echo 'package accepted an unknown component' >&2
+            exit 1
+          fi
+
+          real_path() { python -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+          relocated_parent="$(mktemp -d "$PWD/build/pkgconfig-relocated.XXXXXX")"
+          relocated="$relocated_parent/package"
+          mkdir -p "$relocated"
+          cp -a build/stage/. "$relocated/"
+          pc_dir="$relocated/lib/pkgconfig"
+          for module in adbhid adbhid-static; do
+            prefix="$(env PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$pc_dir" \
+              pkg-config --variable=prefix "$module")"
+            test "$(real_path "$prefix")" = "$(real_path "$relocated")"
+            mode=""
+            if test "$module" = adbhid-static; then mode="--static"; fi
+            cflags="$(env PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$pc_dir" \
+              pkg-config $mode --cflags "$module")"
+            libraries="$(env PKG_CONFIG_PATH= PKG_CONFIG_LIBDIR="$pc_dir" \
+              pkg-config $mode --libs "$module")"
+            case "$cflags $libraries" in
+              *"$PWD/build/stage"*)
+                echo "$module pkg-config flags retain a build/install prefix" >&2
+                exit 1
+                ;;
+            esac
+            read -r -a cflag_array <<<"$cflags"
+            read -r -a library_array <<<"$libraries"
+            cc "${cflag_array[@]}" tools/release/consumer/main.c \
+              -o "$relocated_parent/consumer-$module" "${library_array[@]}"
+            DYLD_LIBRARY_PATH="$relocated/lib" "$relocated_parent/consumer-$module"
+          done
+          if otool -L "$relocated_parent/consumer-adbhid-static" | tail -n +2 | grep -F 'libadbhid'; then
+            echo 'pkg-config static consumer loads the libadbhid shared library' >&2
+            exit 1
+          fi
+
+      - name: Package macOS distribution
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          compiler="$(c++ --version | head -n 1)"
+          cmake_version="$(cmake --version | head -n 1)"
+          python tools/release/package_release.py \
+            --source-root . \
+            --stage build/stage \
+            --out-dir out \
+            --base-name "libadbhid-${{ needs.validate.outputs.version }}-macos-${{ matrix.arch }}" \
+            --version '${{ needs.validate.outputs.version }}' \
+            --platform macos \
+            --arch '${{ matrix.arch }}' \
+            --source-sha '${{ needs.validate.outputs.source_sha }}' \
+            --created-epoch '${{ needs.validate.outputs.epoch }}' \
+            --build-metadata "runner_image=${ImageOS:-unknown}" \
+            --build-metadata "runner_image_version=${ImageVersion:-unknown}" \
+            --build-metadata "compiler=$compiler" \
+            --build-metadata "cmake=$cmake_version" \
+            --build-metadata 'macos_deployment_target=11.0' \
+            --build-metadata 'signature=ad-hoc, not notarized'
+          test "$(find out -maxdepth 1 -type f | wc -l)" -eq 1
+
+      - name: Build and install real Windows libraries
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          # One build tree and one install carry both flavours. An argument
+          # array is passed to CMake verbatim; line-continued bareword
+          # arguments once stopped the component options reaching configure.
+          $installPrefix = "$PWD/build/stage"
+          $configureArguments = @(
+            '-S', '.',
+            '-B', 'build/release',
+            '-G', '${{ matrix.generator }}',
+            '-A', '${{ matrix.cmake_arch }}',
+            '-DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=TRUE',
+            "-DCMAKE_INSTALL_PREFIX=$installPrefix",
+            "-DADBHID_AGENT_DIR=$PWD/build/agents",
+            '-DADBHID_BUILD_SHARED:BOOL=ON',
+            '-DADBHID_BUILD_STATIC:BOOL=ON',
+            '-DADBHID_BUILD_TESTS:BOOL=OFF',
+            '-DADBHID_BUILD_EXAMPLES:BOOL=OFF',
+            '-DCMAKE_INSTALL_LIBDIR=lib'
+          )
+          & cmake @configureArguments
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+          cmake --build build/release --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+          cmake --install build/release --config Release
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+
+          $stageCMake = "$PWD/build/stage/lib/cmake/adbhid"
+          if (-not (Test-Path "$stageCMake/adbhid-shared-targets.cmake") -or
+              -not (Test-Path "$stageCMake/adbhid-static-targets.cmake")) {
+            throw "combined package component exports are incomplete"
+          }
+
+      - name: Verify real Windows libraries, ABI, and installed consumers
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $library = "$PWD/build/release/Release/adbhid.dll"
+          $architectureInputs = @(
+            $library,
+            "$PWD/build/release/Release/adbhid.lib",
+            "$PWD/build/release/Release/adbhid_static.lib",
+            (Get-ChildItem "$PWD/build/stage/bin" -Filter '*.dll' -File |
+              ForEach-Object { $_.FullName })
+          )
+          $architectureInputs += @(
+            Get-ChildItem "$PWD/build/stage/lib" -Filter '*.lib' -File |
+              ForEach-Object { $_.FullName }
+          )
+          $architectureInputs = @($architectureInputs | Sort-Object -Unique)
+          if ($architectureInputs.Count -eq 0) { throw "no Windows architecture inputs were found" }
+          foreach ($binary in $architectureInputs) {
+            $headers = & llvm-readobj --file-headers $binary
+            if ($LASTEXITCODE -ne 0) { throw "llvm-readobj failed for $binary" }
+            $machines = @(
+              $headers | Select-String -Pattern '^\s*Machine:\s+([^\s(]+)' |
+                ForEach-Object { $_.Matches[0].Groups[1].Value }
+            )
+            if ($machines.Count -eq 0) { throw "$binary has no inspected COFF Machine entry" }
+            $unexpectedMachines = @($machines | Where-Object {
+              $_ -ne '${{ matrix.coff_machine }}'
+            })
+            if ($unexpectedMachines.Count -ne 0) {
+              throw "$binary contains unexpected COFF Machine entries: $($unexpectedMachines -join ', ')"
+            }
+          }
+          foreach ($required in @('bin/adbhid.dll', 'lib/adbhid.lib', 'lib/adbhid_static.lib')) {
+            if (-not (Test-Path "$PWD/build/stage/$required" -PathType Leaf)) {
+              throw "installed $required is missing"
+            }
+          }
+          $staticDirectives = & llvm-readobj --coff-directives `
+            "$PWD/build/release/Release/adbhid_static.lib"
+          if ($LASTEXITCODE -ne 0) { throw "static archive directive inspection failed" }
+          if ($staticDirectives -match '(?i)/EXPORT:adbhid_') {
+            throw "static archive contains DLL export directives"
+          }
+          python tools/symbol-lint/symbol_lint.py `
+            --header include/adbhid.h `
+            --binary $library
+          if ($LASTEXITCODE -ne 0) { throw "ABI symbol lint failed" }
+          # Both components come from the same install: each consumer states
+          # the flavour it must have linked.
+          $env:PATH = "$PWD/build/stage/bin;$env:PATH"
+          cmake -S tools/release/consumer -B build/consumer-shared `
+            -DCMAKE_PREFIX_PATH="$PWD/build/stage" `
+            -DADBHID_FIND_COMPONENTS=shared `
+            -DADBHID_CONSUMER_EXPECTED_TYPE=SHARED_LIBRARY
+          if ($LASTEXITCODE -ne 0) { throw "consumer configure failed" }
+          cmake --build build/consumer-shared --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "consumer build failed" }
+          & build/consumer-shared/Release/adbhid_consumer.exe
+          if ($LASTEXITCODE -ne 0) { throw "consumer execution failed" }
+          $sharedImports = & llvm-readobj --coff-imports `
+            "$PWD/build/consumer-shared/Release/adbhid_consumer.exe"
+          if ($LASTEXITCODE -ne 0 -or -not ($sharedImports -match '(?i)adbhid\.dll')) {
+            throw "shared consumer does not import adbhid.dll"
+          }
+          cmake -S tools/release/consumer -B build/consumer-static `
+            -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=TRUE `
+            -DCMAKE_PREFIX_PATH="$PWD/build/stage" `
+            -DADBHID_FIND_COMPONENTS=static `
+            -DADBHID_CONSUMER_TARGET=adbhid::adbhid_static `
+            -DADBHID_CONSUMER_EXPECTED_TYPE=STATIC_LIBRARY
+          if ($LASTEXITCODE -ne 0) { throw "static consumer configure failed" }
+          cmake --build build/consumer-static --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "static consumer build failed" }
+          & build/consumer-static/Release/adbhid_consumer.exe
+          if ($LASTEXITCODE -ne 0) { throw "static consumer execution failed" }
+          $consumerExports = & llvm-readobj --coff-exports `
+            "$PWD/build/consumer-static/Release/adbhid_consumer.exe"
+          if ($LASTEXITCODE -ne 0) { throw "static consumer export inspection failed" }
+          if ($consumerExports -match '(?m)^\s*Name:\s*adbhid_') {
+            throw "static consumer executable exports libadbhid C ABI symbols"
+          }
+          $staticImports = & llvm-readobj --coff-imports `
+            "$PWD/build/consumer-static/Release/adbhid_consumer.exe"
+          if ($LASTEXITCODE -ne 0) { throw "static consumer import inspection failed" }
+          if ($staticImports -match '(?i)adbhid\.dll') {
+            throw "static consumer imports adbhid.dll"
+          }
+          cmake -S tools/release/consumer -B build/consumer-both `
+            -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=TRUE `
+            -DCMAKE_PREFIX_PATH="$PWD/build/stage" `
+            "-DADBHID_FIND_COMPONENTS=shared;static" `
+            -DADBHID_CONSUMER_TARGET=adbhid::adbhid_static `
+            -DADBHID_CONSUMER_EXPECTED_TYPE=STATIC_LIBRARY `
+            "-DADBHID_CONSUMER_REQUIRED_TARGETS=adbhid::adbhid;adbhid::cpp;adbhid::cpp_static"
+          if ($LASTEXITCODE -ne 0) { throw "two-component consumer configure failed" }
+          cmake --build build/consumer-both --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "two-component consumer build failed" }
+          & build/consumer-both/Release/adbhid_consumer.exe
+          if ($LASTEXITCODE -ne 0) { throw "two-component consumer execution failed" }
+          cmake -S tools/release/consumer -B build/consumer-default `
+            -DCMAKE_PREFIX_PATH="$PWD/build/stage" `
+            -DADBHID_CONSUMER_EXPECTED_TYPE=SHARED_LIBRARY
+          if ($LASTEXITCODE -ne 0) { throw "default component is not shared" }
+          cmake -S tools/release/consumer -B build/consumer-unknown `
+            -DCMAKE_PREFIX_PATH="$PWD/build/stage" `
+            -DADBHID_FIND_COMPONENTS=unknown
+          if ($LASTEXITCODE -eq 0) {
+            throw "package accepted an unknown component"
+          }
+          $global:LASTEXITCODE = 0
+
+      - name: Package Windows distribution
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          $compiler = "${{ matrix.generator }}"
+          $cmakeVersion = (cmake --version | Select-Object -First 1)
+          python tools/release/package_release.py `
+            --source-root . `
+            --stage build/stage `
+            --out-dir out `
+            --base-name "libadbhid-${{ needs.validate.outputs.version }}-windows-${{ matrix.arch }}" `
+            --version '${{ needs.validate.outputs.version }}' `
+            --platform windows `
+            --arch '${{ matrix.arch }}' `
+            --source-sha '${{ needs.validate.outputs.source_sha }}' `
+            --created-epoch '${{ needs.validate.outputs.epoch }}' `
+            --build-metadata "runner_image=$env:ImageOS" `
+            --build-metadata "runner_image_version=$env:ImageVersion" `
+            --build-metadata "compiler=$compiler" `
+            --build-metadata "cmake=$cmakeVersion"
+          if ($LASTEXITCODE -ne 0) { throw "packaging failed" }
+          if (@(Get-ChildItem out -File).Count -ne 1) { throw "packaging wrote other than one archive" }
+
+      - name: Upload package
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: release-${{ matrix.platform }}-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  binding-packages:
+    name: Build and validate Python/NuGet packages
+    needs: validate
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      ADBHID_RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      SOURCE_DATE_EPOCH: ${{ needs.validate.outputs.epoch }}
+      PYTHONHASHSEED: '0'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.13'
+
+      - name: Select exact .NET SDK with deterministic NuGet pack support
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: '10.0.400'
+
+      - name: Build and test a reproducible Python wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv build/bindings/build-env
+          build/bindings/build-env/bin/python -m pip install \
+            --disable-pip-version-check \
+            --require-hashes \
+            --only-binary=:all: \
+            --requirement tools/release/python-build-requirements.txt
+          build/bindings/build-env/bin/python -m build --no-isolation \
+            --wheel --outdir build/bindings/python-dist \
+            bindings/python
+          build/bindings/build-env/bin/python -m build --no-isolation \
+            --wheel --outdir build/bindings/python-rebuild \
+            bindings/python
+          test "$(find build/bindings/python-dist -maxdepth 1 -type f -name '*.whl' | wc -l)" -eq 1
+          test "$(find build/bindings/python-rebuild -maxdepth 1 -type f -name '*.whl' | wc -l)" -eq 1
+          test "$(sha256sum build/bindings/python-dist/*.whl | cut -d' ' -f1)" = \
+            "$(sha256sum build/bindings/python-rebuild/*.whl | cut -d' ' -f1)"
+          python -m venv build/bindings/python-venv
+          build/bindings/python-venv/bin/python -m pip install \
+            --disable-pip-version-check build/bindings/python-dist/*.whl
+          build/bindings/python-venv/bin/python -I - <<'PY'
+          import os
+
+          import adbhid
+
+          expected = tuple(
+              int(component)
+              for component in os.environ["ADBHID_RELEASE_VERSION"].split(".")
+          )
+          actual = (
+              adbhid.ADBHID_VERSION_MAJOR,
+              adbhid.ADBHID_VERSION_MINOR,
+              adbhid.ADBHID_VERSION_PATCH,
+          )
+          if actual != expected:
+              raise SystemExit(f"binding version {actual!r} != release version {expected!r}")
+          PY
+
+      - name: Build and test a reproducible NuGet package
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet restore bindings/csharp/AdbHid/AdbHid.csproj
+          for output in nuget nuget-rebuild; do
+            dotnet pack bindings/csharp/AdbHid/AdbHid.csproj \
+              --configuration Release \
+              --no-restore \
+              --output "build/bindings/$output" \
+              -p:PackageVersion='${{ needs.validate.outputs.version }}' \
+              -p:ContinuousIntegrationBuild=true \
+              -p:Deterministic=true \
+              -p:DeterministicTimestamp="$SOURCE_DATE_EPOCH" \
+              -p:RepositoryCommit='${{ needs.validate.outputs.source_sha }}'
+          done
+          test "$(find build/bindings/nuget -maxdepth 1 -type f -name '*.nupkg' | wc -l)" -eq 1
+          test "$(find build/bindings/nuget-rebuild -maxdepth 1 -type f -name '*.nupkg' | wc -l)" -eq 1
+          test "$(sha256sum build/bindings/nuget/*.nupkg | cut -d' ' -f1)" = \
+            "$(sha256sum build/bindings/nuget-rebuild/*.nupkg | cut -d' ' -f1)"
+          dotnet new console --framework net8.0 --output build/bindings/nuget-consumer
+          dotnet add build/bindings/nuget-consumer package AdbHid \
+            --version '${{ needs.validate.outputs.version }}' \
+            --source "$PWD/build/bindings/nuget"
+          printf '%s\n' \
+            'using System;' \
+            'using AdbHid;' \
+            'var expectedText = Environment.GetEnvironmentVariable("ADBHID_RELEASE_VERSION");' \
+            'var parts = expectedText?.Split(new[] { "." }, StringSplitOptions.None);' \
+            'if (parts is null || parts.Length != 3 ||' \
+            '    !uint.TryParse(parts[0], out var major) ||' \
+            '    !uint.TryParse(parts[1], out var minor) ||' \
+            '    !uint.TryParse(parts[2], out var patch)) return 2;' \
+            'if (Native.ADBHID_VERSION_MAJOR != major || Native.ADBHID_VERSION_MINOR != minor || Native.ADBHID_VERSION_PATCH != patch) return 1;' \
+            'return 0;' \
+            > build/bindings/nuget-consumer/Program.cs
+          dotnet run --project build/bindings/nuget-consumer --configuration Release
+
+      - name: Validate exact package metadata and native dependency boundary
+        run: >-
+          python tools/release/validate_binding_packages.py
+          --python-directory build/bindings/python-dist
+          --nuget-directory build/bindings/nuget
+          --csharp-project bindings/csharp/AdbHid/AdbHid.csproj
+          --version '${{ needs.validate.outputs.version }}'
+
+      - name: Upload validated binding packages
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: binding-packages
+          path: |
+            build/bindings/python-dist/*.whl
+            build/bindings/nuget/*.nupkg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  assemble:
+    name: Assemble and check the release set
+    needs:
+      - validate
+      - build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source and tag history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.13'
+
+      - name: Download all native packages
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          pattern: release-*-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create deterministic source archive from the release commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tools/release/package_source.py \
+            --repository-root . \
+            --out-dir dist \
+            --version '${{ needs.validate.outputs.version }}' \
+            --source-sha '${{ needs.validate.outputs.source_sha }}' \
+            --created-epoch '${{ needs.validate.outputs.epoch }}'
+
+      - name: Revalidate and assemble release manifest
+        shell: bash
+        env:
+          DRY_RUN: ${{ needs.validate.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if test "$DRY_RUN" = false; then
+            test "$(git rev-parse "${GITHUB_REF_NAME}^{commit}")" = "$(git rev-parse "${GITHUB_SHA}^{commit}")"
+            release_tag="$GITHUB_REF_NAME"
+          else
+            test "$DRY_RUN" = true
+            test "$(git rev-parse "${GITHUB_SHA}^{commit}")" = '${{ needs.validate.outputs.source_sha }}'
+            release_tag='v${{ needs.validate.outputs.version }}'
+          fi
+          python tools/check_input_provenance.py
+          python tools/release/validate_release.py --tag "$release_tag" --notes-out build/release-notes.md
+          python tools/release/collect_release.py \
+            --directory dist \
+            --source-root . \
+            --version '${{ needs.validate.outputs.version }}' \
+            --source-sha '${{ needs.validate.outputs.source_sha }}' \
+            --created-epoch '${{ needs.validate.outputs.epoch }}'
+          # No bare shared object is ever uploaded, so the license material always
+          # travels with the library. Re-inspect every Linux archive's shared
+          # libraries and every archive's license material from the uploaded bytes.
+          mapfile -t linux_archives < <(
+            find dist -maxdepth 1 -type f -name 'libadbhid-*-linux-*-ubuntu22.04.tar.gz' -print | sort
+          )
+          test "${#linux_archives[@]}" -eq 2
+          rm -rf build/linux-archive-check
+          mkdir -p build/linux-archive-check
+          for archive in "${linux_archives[@]}"; do
+            name="${archive##*/}"
+            root="build/linux-archive-check/${name%.tar.gz}"
+            mkdir -p "$root"
+            tar -xzf "$archive" -C build/linux-archive-check
+            test -d "$root/lib"
+            mapfile -t shipped_libraries < <(
+              find "$root/lib" -maxdepth 1 -type f -name '*.so*' -print | sort
+            )
+            test "${#shipped_libraries[@]}" -eq 2
+            python tools/release/glibc_versions.py \
+              --root "$root" \
+              --output "build/linux-archive-check/${name%.tar.gz}.glibc.json" \
+              --maximum GLIBC_2.35 \
+              "${shipped_libraries[@]}"
+          done
+          python - <<'PY'
+          import json
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          manifest = json.loads(Path("dist/release-manifest.json").read_text(encoding="utf-8"))
+          for target in manifest["targets"]:
+              if target["platform"] != "linux":
+                  continue
+              root = target["archive"].removesuffix(".tar.gz")
+              inspected = json.loads(
+                  Path(f"build/linux-archive-check/{root}.glibc.json").read_text(encoding="utf-8")
+              )
+              if inspected["maximum_required"] != target["glibc_maximum_required"]:
+                  raise SystemExit(
+                      f"{target['archive']}: inspected GLIBC maximum "
+                      f"{inspected['maximum_required']!r} disagrees with manifest "
+                      f"{target['glibc_maximum_required']!r}"
+                  )
+          required = (
+              "share/doc/libadbhid/LICENSE",
+              "share/doc/libadbhid/NOTICE",
+              "share/doc/libadbhid/THIRD_PARTY_NOTICES.md",
+          )
+          for target in manifest["targets"]:
+              name = target["archive"]
+              path = Path("dist") / name
+              if name.endswith(".tar.gz"):
+                  root = name.removesuffix(".tar.gz")
+                  with tarfile.open(path, "r:gz") as archive:
+                      members = set(archive.getnames())
+              else:
+                  root = name.removesuffix(".zip")
+                  with zipfile.ZipFile(path) as archive:
+                      members = set(archive.namelist())
+              missing = [item for item in required if f"{root}/{item}" not in members]
+              if missing:
+                  raise SystemExit(f"{name} is missing license material: {missing}")
+          PY
+
+      - name: Require the exact release asset set
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(find dist -mindepth 1 -maxdepth 1 | wc -l)" -eq 10
+          test "$(find dist -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq 10
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          test "$(wc -l < dist/SHA256SUMS)" -eq 9
+          python - <<'PY'
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "tools/release")
+          import collect_release
+
+          expected = collect_release.expected_release_asset_names(
+              "${{ needs.validate.outputs.version }}"
+          )
+          actual = {path.name for path in Path("dist").iterdir()}
+          if len(expected) != 10 or actual != expected:
+              raise SystemExit(
+                  f"release set differs: missing {sorted(expected - actual)}, "
+                  f"unexpected {sorted(actual - expected)}"
+              )
+          PY
+
+      - name: Keep the assembled release set
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: release-dist
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  publish:
+    name: Publish GitHub Release
+    if: needs.validate.outputs.dry_run == 'false' && github.event_name == 'push' && github.ref_type == 'tag'
+    needs:
+      - validate
+      - assemble
+      - binding-packages
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Check out source and tag history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.13'
+
+      - name: Download the assembled release set
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: release-dist
+          path: dist
+
+      - name: Revalidate the assembled release set
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse "${GITHUB_REF_NAME}^{commit}")" = "$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          python tools/check_input_provenance.py
+          python tools/release/validate_release.py --tag "$GITHUB_REF_NAME" --notes-out build/release-notes.md
+          test "$(find dist -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq 10
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          # Assemble again from the downloaded archives and source archive;
+          # the SBOM, manifest, and checksums must come out byte-identical.
+          rm -rf build/reassemble
+          mkdir -p build/reassemble
+          find dist -maxdepth 1 -type f \
+            ! -name SHA256SUMS ! -name release-manifest.json \
+            ! -name 'libadbhid-${{ needs.validate.outputs.version }}.spdx.json' \
+            -exec cp {} build/reassemble/ \;
+          python tools/release/collect_release.py \
+            --directory build/reassemble \
+            --source-root . \
+            --version '${{ needs.validate.outputs.version }}' \
+            --source-sha '${{ needs.validate.outputs.source_sha }}' \
+            --created-epoch '${{ needs.validate.outputs.epoch }}'
+          for generated in SHA256SUMS release-manifest.json 'libadbhid-${{ needs.validate.outputs.version }}.spdx.json'; do
+            cmp "dist/$generated" "build/reassemble/$generated"
+          done
+
+      - name: Require a successful CI run for the exact tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ needs.validate.outputs.source_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 90); do
+            if ! response="$(gh api --paginate --slurp \
+                -H 'Accept: application/vnd.github+json' \
+                -H 'X-GitHub-Api-Version: 2026-03-10' \
+                "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$SOURCE_SHA&per_page=100")"; then
+              echo "GitHub API query failed (attempt $attempt/90); retrying." >&2
+              sleep 20
+              continue
+            fi
+            if jq -e --arg sha "$SOURCE_SHA" '
+              any(.[] | .workflow_runs[];
+                  .head_sha == $sha and
+                  (.event == "push" or .event == "workflow_dispatch") and
+                  .status == "completed" and .conclusion == "success")
+            ' <<<"$response" >/dev/null; then
+              exit 0
+            fi
+            active="$(jq --arg sha "$SOURCE_SHA" '[
+              .[] | .workflow_runs[] |
+              select(.head_sha == $sha and
+                     (.event == "push" or .event == "workflow_dispatch") and
+                     .status != "completed")
+            ] | length' <<<"$response")"
+            failed="$(jq --arg sha "$SOURCE_SHA" '[
+              .[] | .workflow_runs[] |
+              select(.head_sha == $sha and
+                     (.event == "push" or .event == "workflow_dispatch") and
+                     .status == "completed" and .conclusion != "success")
+            ] | length' <<<"$response")"
+            if test "$active" -eq 0 && test "$failed" -gt 0; then
+              echo "CI completed without success for tagged commit $SOURCE_SHA" >&2
+              exit 1
+            fi
+            sleep 20
+          done
+          echo "No successful CI run appeared for tagged commit $SOURCE_SHA" >&2
+          exit 1
+
+      - name: Upload an owned draft by release ID, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api_headers=(
+            -H 'Accept: application/vnd.github+json'
+            -H 'X-GitHub-Api-Version: 2026-03-10'
+          )
+
+          tag_ref="$(gh api "${api_headers[@]}" \
+            "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME")"
+          test "$(jq -r '.ref' <<<"$tag_ref")" = "refs/tags/$GITHUB_REF_NAME"
+          # Compare the exact unpeeled remote ref with the fully fetched local
+          # tag object.  git's ^{commit} peel (validated again here) follows any
+          # annotated-tag chain and rejects a final tree/blob, so this does not
+          # depend on a one-level REST tag-object assumption.
+          test "$(jq -r '.object.sha' <<<"$tag_ref")" = \
+            "$(git rev-parse "$GITHUB_REF_NAME")"
+          test "$(git rev-parse "${GITHUB_REF_NAME}^{commit}")" = \
+            '${{ needs.validate.outputs.source_sha }}'
+
+          release_pages="$(gh api "${api_headers[@]}" --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/releases?per_page=100")"
+          if jq -e --arg tag "$GITHUB_REF_NAME" \
+              'any(.[][]; .tag_name == $tag)' <<<"$release_pages" >/dev/null; then
+            echo "A GitHub Release already exists for $GITHUB_REF_NAME; refusing to overwrite it." >&2
+            exit 1
+          fi
+
+          owner_marker="<!-- libadbhid-release-owner: repository=$GITHUB_REPOSITORY; run_id=$GITHUB_RUN_ID; run_attempt=$GITHUB_RUN_ATTEMPT; source_sha=${{ needs.validate.outputs.source_sha }} -->"
+          release_name="$GITHUB_REF_NAME"
+          cp build/release-notes.md build/release-notes-owned.md
+          printf '\n%s\n' "$owner_marker" >> build/release-notes-owned.md
+
+          release_id=""
+          cleanup_armed=1
+          cleanup_owned_draft() {
+            status=$?
+            trap - EXIT INT TERM
+            owned_release_id="$release_id"
+            if test "$cleanup_armed" = 1 && ! [[ "$owned_release_id" =~ ^[0-9]+$ ]]; then
+              recovery_pages="$(gh api "${api_headers[@]}" --paginate --slurp \
+                "repos/$GITHUB_REPOSITORY/releases?per_page=100" 2>/dev/null || true)"
+              owned_release_id="$(jq -r --arg tag "$GITHUB_REF_NAME" \
+                --arg marker "$owner_marker" '
+                  [.[][] |
+                    select(.tag_name == $tag and .draft == true and
+                           ((.body // "") | contains($marker)))] |
+                  if length == 1 then .[0].id else empty end
+                ' <<<"$recovery_pages" 2>/dev/null || true)"
+            fi
+            if test "$cleanup_armed" = 1 && [[ "$owned_release_id" =~ ^[0-9]+$ ]]; then
+              current_release="$(gh api "${api_headers[@]}" \
+                "repos/$GITHUB_REPOSITORY/releases/$owned_release_id" 2>/dev/null || true)"
+              if jq -e --argjson id "$owned_release_id" --arg tag "$GITHUB_REF_NAME" \
+                  --arg marker "$owner_marker" \
+                  '.id == $id and .tag_name == $tag and .draft == true and
+                   ((.body // "") | contains($marker))' \
+                  <<<"$current_release" >/dev/null 2>&1; then
+                for delete_attempt in $(seq 1 5); do
+                  if gh api "${api_headers[@]}" --method DELETE --silent \
+                      "repos/$GITHUB_REPOSITORY/releases/$owned_release_id"; then
+                    break
+                  fi
+                  sleep "$delete_attempt"
+                done
+                final_status="$(curl --proto '=https' --tlsv1.2 \
+                  --silent --show-error --output build/release-cleanup-response.json \
+                  --write-out '%{http_code}' \
+                  -H 'Accept: application/vnd.github+json' \
+                  -H "Authorization: Bearer $GH_TOKEN" \
+                  -H 'X-GitHub-Api-Version: 2026-03-10' \
+                  "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/$owned_release_id" \
+                  || true)"
+                if test "$final_status" != 404; then
+                  echo "Owned draft $owned_release_id was not deleted; final GET returned HTTP $final_status." >&2
+                  status=1
+                fi
+              fi
+            fi
+            exit "$status"
+          }
+          trap cleanup_owned_draft EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+
+          create_response="$(gh api "${api_headers[@]}" --method POST \
+            "repos/$GITHUB_REPOSITORY/releases" \
+            -f "tag_name=$GITHUB_REF_NAME" \
+            -f "name=$release_name" \
+            -F body=@build/release-notes-owned.md \
+            -F draft=true \
+            -F prerelease=false)"
+          release_id="$(jq -er '.id | select(type == "number") | tostring' \
+            <<<"$create_response")"
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          upload_url="$(jq -er \
+            '.upload_url | select(type == "string") | sub("\\{.*$"; "")' \
+            <<<"$create_response")"
+          test "$upload_url" = \
+            "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release_id/assets"
+          jq -e --argjson id "$release_id" --arg tag "$GITHUB_REF_NAME" \
+            --arg name "$release_name" --arg marker "$owner_marker" \
+            '.id == $id and .tag_name == $tag and .name == $name and
+             .draft == true and .prerelease == false and
+             ((.body // "") | contains($marker))' \
+            <<<"$create_response" >/dev/null
+
+          shopt -s nullglob
+          assets=(
+            dist/libadbhid-*
+            dist/release-manifest.json
+            dist/SHA256SUMS
+          )
+          shopt -u nullglob
+          test "${#assets[@]}" -eq 10
+          declare -A expected_asset_names=()
+          declare -A expected_asset_sizes=()
+          declare -A expected_asset_digests=()
+          for asset in "${assets[@]}"; do
+            test -f "$asset"
+            asset_name="${asset##*/}"
+            [[ "$asset_name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+            test -z "${expected_asset_names[$asset_name]+present}"
+            expected_asset_names["$asset_name"]=1
+            asset_size="$(wc -c < "$asset")"
+            asset_size="${asset_size//[[:space:]]/}"
+            [[ "$asset_size" =~ ^[0-9]+$ ]]
+            asset_digest="sha256:$(sha256sum "$asset" | awk '{print $1}')"
+            [[ "$asset_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            expected_asset_sizes["$asset_name"]="$asset_size"
+            expected_asset_digests["$asset_name"]="$asset_digest"
+            uploaded="$(curl --proto '=https' --tlsv1.2 --fail-with-body \
+              --silent --show-error --request POST \
+              -H 'Accept: application/vnd.github+json' \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H 'X-GitHub-Api-Version: 2026-03-10' \
+              -H 'Content-Type: application/octet-stream' \
+              --data-binary "@$asset" \
+              "$upload_url?name=$asset_name")"
+            jq -e --arg name "$asset_name" --argjson size "$asset_size" \
+              --arg digest "$asset_digest" \
+              '(.id | type == "number") and .name == $name and
+               .state == "uploaded" and .size == $size and has("digest") and
+               (.digest == null or .digest == $digest)' \
+              <<<"$uploaded" >/dev/null
+          done
+
+          verify_exact_asset_set() {
+            uploaded_pages="$(gh api "${api_headers[@]}" --paginate --slurp \
+              "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100")"
+            test "$(jq '[.[][]] | length' <<<"$uploaded_pages")" \
+              -eq "${#expected_asset_names[@]}"
+            for asset_name in "${!expected_asset_names[@]}"; do
+              asset_record="$(jq -cer --arg name "$asset_name" '
+                [.[][] | select(.name == $name)] |
+                if length == 1 then .[0] else empty end
+              ' <<<"$uploaded_pages")"
+              jq -e \
+                --argjson size "${expected_asset_sizes[$asset_name]}" \
+                --arg digest "${expected_asset_digests[$asset_name]}" \
+                '.state == "uploaded" and .size == $size and has("digest") and
+                 (.digest == null or .digest == $digest)' \
+                <<<"$asset_record" >/dev/null
+              if test "$(jq -r '.digest' <<<"$asset_record")" = null; then
+                asset_id="$(jq -er '.id | select(type == "number") | tostring' \
+                  <<<"$asset_record")"
+                [[ "$asset_id" =~ ^[0-9]+$ ]]
+                downloaded_asset="build/release-asset-$asset_id"
+                curl --proto '=https' --proto-redir '=https' --tlsv1.2 \
+                  --fail-with-body --location --silent --show-error \
+                  --output "$downloaded_asset" \
+                  -H 'Accept: application/octet-stream' \
+                  -H "Authorization: Bearer $GH_TOKEN" \
+                  -H 'X-GitHub-Api-Version: 2026-03-10' \
+                  "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/assets/$asset_id"
+                test "$(wc -c < "$downloaded_asset" | tr -d '[:space:]')" = \
+                  "${expected_asset_sizes[$asset_name]}"
+                test "sha256:$(sha256sum "$downloaded_asset" | awk '{print $1}')" = \
+                  "${expected_asset_digests[$asset_name]}"
+              fi
+            done
+          }
+          verify_exact_asset_set
+
+          owned_before_publish="$(gh api "${api_headers[@]}" \
+            "repos/$GITHUB_REPOSITORY/releases/$release_id")"
+          jq -e --argjson id "$release_id" --arg tag "$GITHUB_REF_NAME" \
+            --arg name "$release_name" --arg marker "$owner_marker" \
+            '.id == $id and .tag_name == $tag and .name == $name and
+             .draft == true and .prerelease == false and
+             ((.body // "") | contains($marker))' \
+            <<<"$owned_before_publish" >/dev/null
+
+          final_release=""
+          public_release_matches() {
+            jq -e --argjson id "$release_id" --arg tag "$GITHUB_REF_NAME" \
+              --arg name "$release_name" --rawfile body build/release-notes.md \
+              '.id == $id and .tag_name == $tag and .name == $name and
+               .draft == false and .prerelease == false and .body == $body' \
+              <<<"$final_release" >/dev/null 2>&1
+          }
+          if ! final_release="$(gh api "${api_headers[@]}" --method PATCH \
+              "repos/$GITHUB_REPOSITORY/releases/$release_id" \
+              -F body=@build/release-notes.md -F draft=false)" ||
+             ! public_release_matches; then
+            # PATCH may have reached GitHub even if its response was lost.
+            # Retry the read before deciding whether the owned object is still
+            # a recoverable draft or is already a public release.
+            final_release=""
+            for publish_read_attempt in $(seq 1 5); do
+              if final_release="$(gh api "${api_headers[@]}" \
+                  "repos/$GITHUB_REPOSITORY/releases/$release_id")" &&
+                 public_release_matches; then
+                break
+              fi
+              final_release=""
+              sleep "$publish_read_attempt"
+            done
+          fi
+          public_release_matches
+          # The complete asset set was already byte-verified while the release
+          # was still a recoverable draft.  Once publication is confirmed,
+          # disarm draft cleanup without another fallible API request.
+          cleanup_armed=0
+          trap - EXIT INT TERM
+
+  publish-pypi:
+    name: Publish Python wheel through PyPI Trusted Publishing
+    if: needs.validate.outputs.dry_run == 'false' && vars.ADBHID_PUBLISH_BINDINGS == 'true'
+    needs:
+      - validate
+      - publish
+      - binding-packages
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download validated binding packages
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: binding-packages
+          path: build/bindings
+
+      - name: Publish the wheel without a long-lived credential
+        uses: pypa/gh-action-pypi-publish@ed0c53931b1dc9bd32cbe73a98c7f6766f8a527e # v1.13.0
+        with:
+          packages-dir: build/bindings/python-dist
+          verify-metadata: true
+          attestations: true
+
+  publish-nuget:
+    name: Publish NuGet package with a scoped API key
+    if: needs.validate.outputs.dry_run == 'false' && vars.ADBHID_PUBLISH_BINDINGS == 'true'
+    needs:
+      - validate
+      - publish
+      - binding-packages
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Download validated binding packages
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: binding-packages
+          path: build/bindings
+
+      - name: Select exact .NET SDK
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          dotnet-version: '10.0.400'
+
+      - name: Publish the exact package
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$NUGET_API_KEY"
+          mapfile -t packages < <(find build/bindings/nuget -maxdepth 1 \
+            -type f -name 'AdbHid.*.nupkg' -print)
+          test "${#packages[@]}" -eq 1
+          dotnet nuget push "${packages[0]}" \
+            --api-key "$NUGET_API_KEY" \
+            --source https://api.nuget.org/v3/index.json
