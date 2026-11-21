@@ -1,0 +1,13 @@
+prefix=@ADBHID_PC_PREFIX@
+exec_prefix=${prefix}
+libdir=@ADBHID_PC_LIBDIR@
+includedir=@ADBHID_PC_INCLUDEDIR@
+
+Name: @ADBHID_PC_NAME@
+Description: Host-side library that creates HID input devices on an Android device over adb
+Version: @PROJECT_VERSION@
+URL: @PROJECT_HOMEPAGE_URL@
+@ADBHID_PC_REQUIRES_PRIVATE@
+Libs: -L${libdir} -l@ADBHID_PC_LIBRARY_NAME@
+@ADBHID_PC_LIBS_PRIVATE@
+Cflags: -I${includedir}

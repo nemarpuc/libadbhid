@@ -1,0 +1,6 @@
+ADBHID_0.0 {
+  global:
+    adbhid_*;
+  local:
+    *;
+};

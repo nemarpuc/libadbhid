@@ -1,0 +1,78 @@
+@PACKAGE_INIT@
+
+set(adbhid_VERSION "@PROJECT_VERSION@")
+set(adbhid_HOMEPAGE_URL "@PROJECT_HOMEPAGE_URL@")
+# Config packages are allowed to reject themselves by setting this variable to
+# FALSE.  Establish the successful baseline explicitly instead of depending on
+# the find_package() implementation's incoming value; component and dependency
+# checks below change it back to FALSE only for a real rejection.
+set(adbhid_FOUND TRUE)
+
+set(adbhid_shared_FOUND FALSE)
+set(adbhid_static_FOUND FALSE)
+set(_ADBHID_REQUEST_SHARED FALSE)
+set(_ADBHID_REQUEST_STATIC FALSE)
+set(_ADBHID_DEFAULT_STATIC FALSE)
+set(_ADBHID_HAS_SHARED FALSE)
+set(_ADBHID_HAS_STATIC FALSE)
+# A stale or merged installation must not manufacture a component that this
+# package configuration was never built to provide.  Require both the
+# configure-time contract and the corresponding installed export file.
+set(_ADBHID_BUILT_SHARED @ADBHID_BUILD_SHARED@)
+set(_ADBHID_BUILT_STATIC @ADBHID_BUILD_STATIC@)
+if(_ADBHID_BUILT_SHARED AND
+   EXISTS "${CMAKE_CURRENT_LIST_DIR}/adbhid-shared-targets.cmake")
+  set(_ADBHID_HAS_SHARED TRUE)
+endif()
+if(_ADBHID_BUILT_STATIC AND
+   EXISTS "${CMAKE_CURRENT_LIST_DIR}/adbhid-static-targets.cmake")
+  set(_ADBHID_HAS_STATIC TRUE)
+endif()
+
+if(adbhid_FIND_COMPONENTS)
+  foreach(_ADBHID_COMPONENT IN LISTS adbhid_FIND_COMPONENTS)
+    if(_ADBHID_COMPONENT STREQUAL "shared")
+      set(_ADBHID_REQUEST_SHARED TRUE)
+    elseif(_ADBHID_COMPONENT STREQUAL "static")
+      set(_ADBHID_REQUEST_STATIC TRUE)
+    else()
+      set("adbhid_${_ADBHID_COMPONENT}_FOUND" FALSE)
+    endif()
+  endforeach()
+elseif(_ADBHID_HAS_SHARED)
+  set(_ADBHID_REQUEST_SHARED TRUE)
+else()
+  set(_ADBHID_REQUEST_STATIC TRUE)
+  set(_ADBHID_DEFAULT_STATIC TRUE)
+endif()
+
+if(_ADBHID_REQUEST_SHARED AND _ADBHID_HAS_SHARED)
+  include("${CMAKE_CURRENT_LIST_DIR}/adbhid-shared-targets.cmake")
+  set(adbhid_shared_FOUND TRUE)
+endif()
+
+set(_ADBHID_STATIC_DEPENDENCY_FOUND TRUE)
+if(_ADBHID_REQUEST_STATIC AND _ADBHID_HAS_STATIC AND
+   _ADBHID_STATIC_DEPENDENCY_FOUND)
+  include("${CMAKE_CURRENT_LIST_DIR}/adbhid-static-targets.cmake")
+  set(adbhid_static_FOUND TRUE)
+  if(NOT TARGET adbhid::adbhid AND TARGET adbhid::adbhid_static)
+    add_library(adbhid::adbhid ALIAS adbhid::adbhid_static)
+  endif()
+endif()
+
+if(_ADBHID_DEFAULT_STATIC AND NOT adbhid_static_FOUND)
+  set(adbhid_FOUND FALSE)
+endif()
+
+check_required_components(adbhid)
+
+unset(_ADBHID_COMPONENT)
+unset(_ADBHID_REQUEST_SHARED)
+unset(_ADBHID_REQUEST_STATIC)
+unset(_ADBHID_DEFAULT_STATIC)
+unset(_ADBHID_HAS_SHARED)
+unset(_ADBHID_HAS_STATIC)
+unset(_ADBHID_BUILT_SHARED)
+unset(_ADBHID_BUILT_STATIC)
+unset(_ADBHID_STATIC_DEPENDENCY_FOUND)

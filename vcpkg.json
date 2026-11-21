@@ -1,0 +1,9 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "libadbhid",
+  "version-semver": "0.0.0",
+  "description": "Explicit HID input library that creates uhid devices on an Android phone through adb",
+  "homepage": "https://github.com/nemarpuc/libadbhid",
+  "license": "MIT",
+  "dependencies": []
+}
