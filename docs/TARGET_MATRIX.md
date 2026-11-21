@@ -18,6 +18,19 @@ Host: Arch Linux, adb 1.0.41 (platform-tools 37.0.0), adb server at `127.0.0.1:5
 | The same keyboard with `bus` 3 (`BUS_USB`) in `dumpsys input` | `IsExternal: true` |
 | The same keyboard with `bus` 0x18 (`BUS_I2C`) in `dumpsys input` | `IsExternal: false`, with the built-in key layout `Generic_internal.kl` |
 
+Second run, on 2026-11-22, with the 0.1.0 release archive for Linux x86-64 (the agent embedded in the library,
+checked against `SHA256SUMS`), same tablet and host:
+
+| Check | Result |
+|---|---|
+| `adbhid_example_c` (the multi-profile example) | Exit status 0; an Output event came back to the host |
+| `adbhid_verify_keyboard`, default `bus` 3 | `dumpsys input`: `Classes: KEYBOARD \| ALPHAKEY \| EXTERNAL`, `IsExternal: true`; exit status 0 |
+| `adbhid_verify_keyboard` with `VERIFY_BUS=24` | `IsExternal: false` |
+| `adbhid_verify_mouse` | Exit status 0 (no on-screen cursor was observed) |
+| After every run | No `adbhid_agent` process and no `libadbhid verify` device left on the tablet |
+
+Whether the typed text appeared in a text field was not observed in this run.
+
 Everything else in the library is tested only against the fake adb server and the host build of the agent.
 The earlier libaoahid results (the same tablet, AOA transport) say nothing about this library; see its own
 TARGET_MATRIX.md.
