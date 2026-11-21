@@ -562,7 +562,6 @@ void Server::stop() {
     if (i.listener != kBadSocket) {
         shutdown_both(i.listener);
         close_socket(i.listener);
-        i.listener = kBadSocket;
     }
     if (i.acceptor.joinable()) {
         i.acceptor.join();

@@ -80,11 +80,11 @@ adbhid_result read_status(net::Socket* socket, const Clock::time_point deadline,
     for (const std::uint8_t digit : length_text) {
         std::size_t value = 0U;
         if (digit >= '0' && digit <= '9') {
-            value = static_cast<std::size_t>(digit - '0');
+            value = static_cast<std::size_t>(digit) - static_cast<std::size_t>('0');
         } else if (digit >= 'a' && digit <= 'f') {
-            value = static_cast<std::size_t>(digit - 'a' + 10);
+            value = static_cast<std::size_t>(digit) - static_cast<std::size_t>('a') + 10U;
         } else if (digit >= 'A' && digit <= 'F') {
-            value = static_cast<std::size_t>(digit - 'A' + 10);
+            value = static_cast<std::size_t>(digit) - static_cast<std::size_t>('A') + 10U;
         } else {
             record_error(ADBHID_ERR_PROTOCOL);
             return ADBHID_ERR_PROTOCOL;
@@ -446,11 +446,11 @@ adbhid_result Runtime::discover(const std::uint32_t timeout_ms, std::vector<Cand
     for (const std::uint8_t digit : length_text) {
         std::size_t value = 0U;
         if (digit >= '0' && digit <= '9') {
-            value = static_cast<std::size_t>(digit - '0');
+            value = static_cast<std::size_t>(digit) - static_cast<std::size_t>('0');
         } else if (digit >= 'a' && digit <= 'f') {
-            value = static_cast<std::size_t>(digit - 'a' + 10);
+            value = static_cast<std::size_t>(digit) - static_cast<std::size_t>('a') + 10U;
         } else if (digit >= 'A' && digit <= 'F') {
-            value = static_cast<std::size_t>(digit - 'A' + 10);
+            value = static_cast<std::size_t>(digit) - static_cast<std::size_t>('A') + 10U;
         } else {
             record_error(ADBHID_ERR_PROTOCOL);
             return ADBHID_ERR_PROTOCOL;

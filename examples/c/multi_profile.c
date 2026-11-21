@@ -148,7 +148,8 @@ int main(int argc, char** argv) {
         return report("context create", result);
 
     adbhid_discovery* discovery = NULL;
-    result = adbhid_discover(context, k_timeout_ms, &discovery);
+    /* Windows reports a refused connection only after about two seconds. */
+    result = adbhid_discover(context, 5000U, &discovery);
     if (result == ADBHID_ERR_NO_SERVER) {
         printf("no adb server at %s:%u; nothing to do\n", context_options.server_host,
                (unsigned)context_options.server_port);
