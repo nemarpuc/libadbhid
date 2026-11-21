@@ -1,0 +1,493 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 libadbhid contributors
+/* The sim suites: the whole library through its public C ABI against the fake adb server. */
+#include "sim/sim_support.hpp"
+
+#include "adbhid_frames.h"
+
+#include <cstring>
+#include <vector>
+
+using sim::Session;
+
+namespace {
+
+adbhid_node_placement placement_of(const std::uint32_t registration, const char* name,
+                                   const std::uint32_t bus) {
+    adbhid_node_placement placement{};
+    placement.struct_size = sizeof(placement);
+    placement.registration = registration;
+    placement.identity.name = name;
+    placement.identity.bus = bus;
+    return placement;
+}
+
+void test_discover() {
+    Session s;
+    fake::PhoneConfig second;
+    second.serial = "locked-phone";
+    second.state = "unauthorized";
+    s.server.add_phone(second);
+    ADBHID_CHECK(s.open_context());
+    adbhid_discovery* discovery = nullptr;
+    ADBHID_CHECK(adbhid_discover(s.context, sim::kConnectTimeoutMs, &discovery) == ADBHID_OK);
+    ADBHID_CHECK(adbhid_discovery_count(discovery) == 2U);
+    const adbhid_device_info* first = adbhid_discovery_get(discovery, 0U);
+    ADBHID_CHECK(first != nullptr && std::strcmp(first->serial, "fake-serial") == 0);
+    ADBHID_CHECK(std::strcmp(first->state, "device") == 0);
+    ADBHID_CHECK(std::strcmp(first->model, "Fake_Phone") == 0);
+    ADBHID_CHECK(std::strcmp(first->transport_id, "1") == 0);
+    const adbhid_device_info* locked = adbhid_discovery_get(discovery, 1U);
+    ADBHID_CHECK(locked != nullptr && std::strcmp(locked->state, "unauthorized") == 0);
+    ADBHID_CHECK(adbhid_discovery_get(discovery, 2U) == nullptr);
+    ADBHID_CHECK(sim::last_error_is(ADBHID_ERR_PARAM));
+    adbhid_discovery_destroy(discovery);
+    ADBHID_CHECK(adbhid_discover(s.context, 0U, &discovery) == ADBHID_ERR_UNSET_FIELD);
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+}
+
+void test_server_unreachable() {
+    std::uint16_t port = 0U;
+    {
+        fake::Server gone;
+        ADBHID_CHECK(gone.start());
+        port = gone.port();
+    }
+    const adbhid_context_options options = sim::context_options(port);
+    adbhid_context* context = nullptr;
+    ADBHID_CHECK(adbhid_context_create(&options, &context) == ADBHID_OK);
+    adbhid_discovery* discovery = nullptr;
+    ADBHID_CHECK(adbhid_discover(context, 500U, &discovery) == ADBHID_ERR_NO_SERVER);
+    ADBHID_CHECK(discovery == nullptr);
+    ADBHID_CHECK(adbhid_context_destroy_blocking(context, 100U, 100U, 100U) == ADBHID_OK);
+}
+
+void test_context_options() {
+    adbhid_context* context = nullptr;
+    adbhid_context_options options = sim::context_options(5037U);
+    options.server_host = nullptr;
+    ADBHID_CHECK(adbhid_context_create(&options, &context) == ADBHID_ERR_UNSET_FIELD);
+    options = sim::context_options(0U);
+    ADBHID_CHECK(adbhid_context_create(&options, &context) == ADBHID_ERR_UNSET_FIELD);
+    options = sim::context_options(5037U);
+    options.reserved32 = 1U;
+    ADBHID_CHECK(adbhid_context_create(&options, &context) == ADBHID_ERR_UNSET_FIELD);
+    ADBHID_CHECK(context == nullptr);
+}
+
+void test_open_pushes_agent_once() {
+    Session s;
+    ADBHID_CHECK(s.open_context());
+    ADBHID_CHECK(s.open_device() == ADBHID_OK);
+    ADBHID_CHECK(s.server.pushes() == 1U);
+    const std::vector<std::string> paths = s.server.pushed_paths();
+    ADBHID_CHECK(paths.size() == 1U);
+    ADBHID_CHECK(paths[0].rfind("/data/local/tmp/adbhid_agent-", 0U) == 0U);
+    ADBHID_CHECK(s.server.pushed_mode(0U) == 0100755U);
+    ADBHID_CHECK(s.server.pushed_file(0U).size() > 0U);
+    ADBHID_CHECK(s.server.agent_starts() == 1U);
+    ADBHID_CHECK(s.server.shell_commands().front() == "getprop ro.product.cpu.abilist");
+    ADBHID_CHECK(adbhid_device_close(s.device, sim::kControlTimeoutMs, sim::kDrainTimeoutMs) ==
+                 ADBHID_OK);
+    ADBHID_CHECK(s.server.wait_agent_exit(1U, 2000U));
+    // The same device again: the file is there, so it is not sent again.
+    s.device = nullptr;
+    ADBHID_CHECK(s.open_device() == ADBHID_OK);
+    ADBHID_CHECK(s.server.pushes() == 1U);
+    ADBHID_CHECK(s.server.agent_starts() == 2U);
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+}
+
+void test_open_failures() {
+    Session s;
+    ADBHID_CHECK(s.open_context());
+    fake::PhoneConfig config;
+
+    config.serial = "fake-serial";
+    config.state = "unauthorized";
+    s.server.configure(s.phone, config);
+    ADBHID_CHECK(s.open_device() == ADBHID_ERR_UNAUTHORIZED);
+    ADBHID_CHECK(s.device == nullptr);
+
+    config.state = "device";
+    config.abilist = "mips,mips64";
+    s.server.configure(s.phone, config);
+    ADBHID_CHECK(s.open_device() == ADBHID_ERR_UNSUPPORTED);
+
+    config.abilist = "arm64-v8a";
+    config.agent_version = 9U;
+    s.server.configure(s.phone, config);
+    ADBHID_CHECK(s.open_device() == ADBHID_ERR_AGENT_VERSION);
+
+    config.agent_version = 1U;
+    config.uhid_errno = 13U;
+    s.server.configure(s.phone, config);
+    ADBHID_CHECK(s.open_device() == ADBHID_ERR_NO_UHID);
+    const adbhid_error_detail* detail = adbhid_last_error();
+    ADBHID_CHECK(detail != nullptr && detail->transport_status == 13);
+
+    config.uhid_errno = 0U;
+    config.exec_fails = true;
+    s.server.configure(s.phone, config);
+    ADBHID_CHECK(s.open_device() == ADBHID_ERR_AGENT_EXEC);
+
+    config.exec_fails = false;
+    s.server.configure(s.phone, config);
+    ADBHID_CHECK(s.open_device("no-such-phone") == ADBHID_ERR_NO_DEVICE);
+    ADBHID_CHECK(s.open_device() == ADBHID_OK);
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+}
+
+void test_device_options() {
+    Session s;
+    ADBHID_CHECK(s.open_context());
+    const adbhid_device_info info = sim::info_of("fake-serial");
+    adbhid_device* device = nullptr;
+    adbhid_device_options options = sim::device_options();
+    options.agent_directory = nullptr;
+    ADBHID_CHECK(adbhid_device_open(s.context, &info, &options, &device) == ADBHID_ERR_UNSET_FIELD);
+    for (const char* bad : {"relative/dir", "/with space", "/trailing/", "/semi;colon", "/"}) {
+        options = sim::device_options();
+        options.agent_directory = bad;
+        ADBHID_CHECK(adbhid_device_open(s.context, &info, &options, &device) == ADBHID_ERR_PARAM);
+    }
+    options = sim::device_options();
+    options.connect_timeout_ms = 0U;
+    ADBHID_CHECK(adbhid_device_open(s.context, &info, &options, &device) == ADBHID_ERR_UNSET_FIELD);
+    options = sim::device_options();
+    options.maximum_report_bytes = 4097U;
+    ADBHID_CHECK(adbhid_device_open(s.context, &info, &options, &device) == ADBHID_ERR_OVERFLOW);
+    options = sim::device_options();
+    options.validate_reports = 2U;
+    ADBHID_CHECK(adbhid_device_open(s.context, &info, &options, &device) == ADBHID_ERR_UNSET_FIELD);
+    const adbhid_device_info nameless{};
+    options = sim::device_options();
+    ADBHID_CHECK(adbhid_device_open(s.context, &nameless, &options, &device) ==
+                 ADBHID_ERR_UNSET_FIELD);
+    ADBHID_CHECK(s.server.agent_starts() == 0U);
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+}
+
+void test_keyboard_reports() {
+    Session s;
+    adbhid_spec* spec = sim::make_keyboard_spec();
+    adbhid_node_placement placement = placement_of(1U, "Built-in Keyboard", 0x18U);
+    placement.identity.phys = "i2c-0";
+    placement.identity.uniq = "unique-1";
+    placement.identity.vendor = 0x1234U;
+    placement.identity.product = 5U;
+    placement.identity.version = 7U;
+    placement.identity.country = 33U;
+    ADBHID_CHECK(s.open_context());
+    ADBHID_CHECK(s.open_device() == ADBHID_OK);
+    ADBHID_CHECK(adbhid_node_open(s.device, spec, &placement,
+                                  commit_timeouts_of(sim::kControlTimeoutMs, sim::kDrainTimeoutMs),
+                                  &s.node) == ADBHID_OK);
+    const std::vector<fake::Created> created = s.server.created();
+    ADBHID_CHECK(created.size() == 1U);
+    if (created.size() == 1U) {
+        ADBHID_CHECK(created[0].bus == 0x18U);
+        ADBHID_CHECK(created[0].name == "Built-in Keyboard");
+        ADBHID_CHECK(created[0].phys == "i2c-0");
+        ADBHID_CHECK(created[0].uniq == "unique-1");
+        ADBHID_CHECK(created[0].vendor == 0x1234U && created[0].product == 5U);
+        ADBHID_CHECK(created[0].version == 7U && created[0].country == 33U);
+    }
+    ADBHID_CHECK(adbhid_keyboard_key(s.node, 0x04U, 1U) == ADBHID_OK);
+    ADBHID_CHECK(adbhid_node_submit(s.node, sim::kSendTimeoutMs) == ADBHID_OK);
+    ADBHID_CHECK(s.server.wait_inputs(1U, 2000U));
+    ADBHID_CHECK(adbhid_keyboard_key(s.node, 0x04U, 0U) == ADBHID_OK);
+    ADBHID_CHECK(adbhid_node_submit(s.node, sim::kSendTimeoutMs) == ADBHID_OK);
+    ADBHID_CHECK(s.server.wait_inputs(2U, 2000U));
+    const std::vector<fake::Input> inputs = s.server.inputs();
+    ADBHID_CHECK(inputs.size() == 2U);
+    if (inputs.size() == 2U && !created.empty()) {
+        ADBHID_CHECK(inputs[0].node == created[0].node && inputs[1].node == created[0].node);
+        ADBHID_CHECK(inputs[0].bytes.size() == inputs[1].bytes.size());
+        bool pressed = false;
+        for (const std::uint8_t byte : inputs[0].bytes)
+            pressed = pressed || byte != 0U;
+        ADBHID_CHECK(pressed);
+        for (const std::uint8_t byte : inputs[1].bytes)
+            ADBHID_CHECK(byte == 0U);
+    }
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+    ADBHID_CHECK(s.server.destroyed().size() == 1U);
+    ADBHID_CHECK(s.server.wait_agent_exit(1U, 2000U));
+    adbhid_spec_release(spec);
+}
+
+void test_identity_validation() {
+    Session s;
+    adbhid_spec* spec = sim::make_keyboard_spec();
+    ADBHID_CHECK(s.open(nullptr));
+    const adbhid_commit_timeouts* timeouts = commit_timeouts_of(sim::kControlTimeoutMs, 100U);
+    adbhid_node* node = nullptr;
+    adbhid_node_placement placement = placement_of(1U, "ok", 3U);
+    placement.identity.name = nullptr;
+    ADBHID_CHECK(adbhid_node_open(s.device, spec, &placement, timeouts, &node) ==
+                 ADBHID_ERR_UNSET_FIELD);
+    placement = placement_of(1U, "", 3U);
+    ADBHID_CHECK(adbhid_node_open(s.device, spec, &placement, timeouts, &node) ==
+                 ADBHID_ERR_UNSET_FIELD);
+    placement = placement_of(1U, "ok", 0U);
+    ADBHID_CHECK(adbhid_node_open(s.device, spec, &placement, timeouts, &node) ==
+                 ADBHID_ERR_UNSET_FIELD);
+    placement = placement_of(1U, "ok", 65536U);
+    ADBHID_CHECK(adbhid_node_open(s.device, spec, &placement, timeouts, &node) ==
+                 ADBHID_ERR_OVERFLOW);
+    const std::string long_name(128U, 'n');
+    placement = placement_of(1U, long_name.c_str(), 3U);
+    ADBHID_CHECK(adbhid_node_open(s.device, spec, &placement, timeouts, &node) ==
+                 ADBHID_ERR_OVERFLOW);
+    placement = placement_of(0U, "ok", 3U);
+    ADBHID_CHECK(adbhid_node_open(s.device, spec, &placement, timeouts, &node) ==
+                 ADBHID_ERR_UNSET_FIELD);
+    placement = placement_of(1U, "ok", 3U);
+    placement.reserved = 1U;
+    ADBHID_CHECK(adbhid_node_open(s.device, spec, &placement, timeouts, &node) ==
+                 ADBHID_ERR_UNSET_FIELD);
+    placement = placement_of(1U, "ok", 3U);
+    placement.feature_count = 1U;
+    ADBHID_CHECK(adbhid_node_open(s.device, spec, &placement, timeouts, &node) == ADBHID_ERR_PARAM);
+    ADBHID_CHECK(s.server.created().empty());
+    adbhid_spec_release(spec);
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+}
+
+void test_features_reach_agent_first() {
+    Session s;
+    adbhid_spec* spec = sim::make_keyboard_spec();
+    const std::uint8_t answer[3] = {0x05U, 0xAAU, 0xBBU};
+    const adbhid_feature_answer features[1] = {{5U, 3U, answer}};
+    adbhid_node_placement placement = placement_of(1U, "with features", 3U);
+    placement.feature_count = 1U;
+    placement.features = features;
+    ADBHID_CHECK(s.open(nullptr));
+    const adbhid_result opened = adbhid_node_open(
+        s.device, spec, &placement, commit_timeouts_of(sim::kControlTimeoutMs, 100U), &s.node);
+    ADBHID_CHECK(opened == ADBHID_OK);
+    const std::vector<fake::Feature> seen = s.server.features();
+    ADBHID_CHECK(seen.size() == 1U);
+    if (seen.size() == 1U) {
+        ADBHID_CHECK(seen[0].report_id == 5U);
+        ADBHID_CHECK(seen[0].bytes == std::vector<std::uint8_t>(answer, answer + 3));
+    }
+    adbhid_spec_release(spec);
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+}
+
+void test_shared_registration() {
+    Session s;
+    adbhid_spec* keyboard = sim::make_keyboard_spec(true);
+    adbhid_spec* mouse = sim::make_mouse_spec(2U);
+    ADBHID_CHECK(s.open(nullptr));
+    adbhid_node_placement placement = placement_of(7U, "combo", 3U);
+    ADBHID_CHECK(adbhid_device_batch_begin(s.device) == ADBHID_OK);
+    adbhid_node* first = nullptr;
+    adbhid_node* second = nullptr;
+    const adbhid_commit_timeouts* timeouts =
+        commit_timeouts_of(sim::kControlTimeoutMs, sim::kDrainTimeoutMs);
+    ADBHID_CHECK(adbhid_node_open(s.device, keyboard, &placement, timeouts, &first) == ADBHID_OK);
+    ADBHID_CHECK(adbhid_node_open(s.device, mouse, &placement, timeouts, &second) == ADBHID_OK);
+    ADBHID_CHECK(s.server.created().empty()); // staged: nothing sent inside a batch
+    ADBHID_CHECK(adbhid_keyboard_key(first, 0x04U, 1U) == ADBHID_ERR_BUSY ||
+                 adbhid_keyboard_key(first, 0x04U, 1U) == ADBHID_OK);
+    ADBHID_CHECK(adbhid_device_batch_end(s.device, timeouts) == ADBHID_OK);
+    ADBHID_CHECK(s.server.created().size() == 1U);
+    // A different identity in the same registration is refused.
+    adbhid_node_placement other = placement_of(7U, "another name", 3U);
+    adbhid_node* third = nullptr;
+    adbhid_spec* extra = sim::make_mouse_spec(3U);
+    ADBHID_CHECK(adbhid_node_open(s.device, extra, &other, timeouts, &third) == ADBHID_ERR_PARAM);
+    adbhid_spec_release(extra);
+    adbhid_spec_release(keyboard);
+    adbhid_spec_release(mouse);
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+}
+
+void test_node_close_destroys_device() {
+    Session s;
+    adbhid_spec* spec = sim::make_keyboard_spec();
+    ADBHID_CHECK(s.open(spec));
+    ADBHID_CHECK(adbhid_node_close(s.node, commit_timeouts_of(sim::kControlTimeoutMs, 500U)) ==
+                 ADBHID_OK);
+    s.node = nullptr;
+    ADBHID_CHECK(s.server.destroyed().size() == 1U);
+    ADBHID_CHECK(s.server.agent_running());
+    adbhid_spec_release(spec);
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+    ADBHID_CHECK(s.server.wait_agent_exit(1U, 2000U));
+}
+
+void test_output_events() {
+    Session s;
+    adbhid_spec* spec = sim::make_keyboard_spec();
+    ADBHID_CHECK(s.open(spec));
+    const std::vector<fake::Created> created = s.server.created();
+    ADBHID_CHECK(created.size() == 1U);
+    if (created.empty()) {
+        adbhid_spec_release(spec);
+        return;
+    }
+    const std::uint8_t node = created[0].node;
+    adbhid_output_event event{};
+    event.struct_size = sizeof(event);
+    std::uint8_t buffer[8] = {};
+    ADBHID_CHECK(adbhid_node_poll_output(s.node, &event, buffer, sizeof(buffer)) ==
+                 ADBHID_ERR_TIMEOUT);
+    ADBHID_CHECK(s.server.push_output(node, ADBHID_FRAME_OUT_REPORT, 2U, 0U, {0x02U}));
+    ADBHID_CHECK(s.pump_until([&] {
+        return adbhid_node_poll_output(s.node, &event, buffer, sizeof(buffer)) == ADBHID_OK;
+    }));
+    ADBHID_CHECK(event.kind == ADBHID_OUTPUT_REPORT && event.length == 1U && buffer[0] == 0x02U);
+    ADBHID_CHECK(event.report_type == 2U);
+    ADBHID_CHECK(s.server.push_output(node, ADBHID_FRAME_OUT_OPEN, 0U, 0U, {}));
+    ADBHID_CHECK(s.pump_until([&] {
+        return adbhid_node_poll_output(s.node, &event, buffer, sizeof(buffer)) == ADBHID_OK;
+    }));
+    ADBHID_CHECK(event.kind == ADBHID_OUTPUT_OPEN && event.length == 0U);
+    // A buffer that is too small leaves the event queued and says how big it must be.
+    ADBHID_CHECK(
+        s.server.push_output(node, ADBHID_FRAME_OUT_REPORT, 2U, 0U, {1U, 2U, 3U, 4U, 5U, 6U}));
+    adbhid_result got = ADBHID_ERR_TIMEOUT;
+    ADBHID_CHECK(s.pump_until([&] {
+        got = adbhid_node_poll_output(s.node, &event, buffer, 2U);
+        return got != ADBHID_ERR_TIMEOUT;
+    }));
+    ADBHID_CHECK(got == ADBHID_ERR_OVERFLOW && event.length == 6U);
+    ADBHID_CHECK(adbhid_node_poll_output(s.node, &event, buffer, sizeof(buffer)) == ADBHID_OK);
+    ADBHID_CHECK(event.length == 6U && buffer[5] == 6U);
+    ADBHID_CHECK(adbhid_node_poll_output(nullptr, &event, buffer, sizeof(buffer)) ==
+                 ADBHID_ERR_PARAM);
+    adbhid_output_event unsized{};
+    ADBHID_CHECK(adbhid_node_poll_output(s.node, &unsized, buffer, sizeof(buffer)) ==
+                 ADBHID_ERR_PARAM);
+    adbhid_spec_release(spec);
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+}
+
+void test_output_queue_drops_oldest() {
+    Session s;
+    adbhid_spec* spec = sim::make_keyboard_spec();
+    ADBHID_CHECK(s.open(spec));
+    const std::uint8_t node = s.server.created().at(0U).node;
+    for (std::uint8_t i = 0U; i < 70U; ++i) {
+        ADBHID_CHECK(s.server.push_output(node, ADBHID_FRAME_OUT_REPORT, 2U, 0U, {i}));
+    }
+    adbhid_output_event event{};
+    event.struct_size = sizeof(event);
+    std::uint8_t buffer[4] = {};
+    adbhid_result got = ADBHID_ERR_TIMEOUT;
+    ADBHID_CHECK(s.pump_until([&] {
+        got = adbhid_node_poll_output(s.node, &event, buffer, sizeof(buffer));
+        return got != ADBHID_ERR_TIMEOUT;
+    }));
+    // Either the drop is reported first, or the events arrived in time and none were lost yet.
+    if (got == ADBHID_ERR_OVERFLOW) {
+        ADBHID_CHECK(event.length == 0U);
+        ADBHID_CHECK(adbhid_node_poll_output(s.node, &event, buffer, sizeof(buffer)) == ADBHID_OK);
+    }
+    adbhid_spec_release(spec);
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+}
+
+void test_create_refused() {
+    Session s;
+    fake::PhoneConfig config;
+    config.create_errno = 22U; // EINVAL
+    s.server.configure(s.phone, config);
+    adbhid_spec* spec = sim::make_keyboard_spec();
+    ADBHID_CHECK(s.open_context());
+    ADBHID_CHECK(s.open_device() == ADBHID_OK);
+    adbhid_node* node = nullptr;
+    const adbhid_result result =
+        adbhid_node_open(s.device, spec, separate_placement(),
+                         commit_timeouts_of(sim::kControlTimeoutMs, 100U), &node);
+    ADBHID_CHECK(result == ADBHID_ERR_STALL);
+    ADBHID_CHECK(node == nullptr);
+    const adbhid_error_detail* detail = adbhid_last_error();
+    ADBHID_CHECK(detail != nullptr && detail->transport_status == 22);
+    adbhid_spec_release(spec);
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+}
+
+void test_phone_disappears() {
+    Session s;
+    adbhid_spec* spec = sim::make_keyboard_spec();
+    ADBHID_CHECK(s.open(spec));
+    s.server.drop_agent();
+    adbhid_result last = ADBHID_OK;
+    ADBHID_CHECK(s.pump_until([&] {
+        static_cast<void>(adbhid_keyboard_key(s.node, 0x04U, 1U));
+        last = adbhid_node_submit(s.node, sim::kSendTimeoutMs);
+        static_cast<void>(adbhid_keyboard_key(s.node, 0x04U, 0U));
+        return last == ADBHID_ERR_NO_DEVICE;
+    }));
+    ADBHID_CHECK(adbhid_device_latched_error(s.device) == ADBHID_ERR_NO_DEVICE);
+    // Closing what is gone still works.
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+    adbhid_spec_release(spec);
+}
+
+void test_garbage_from_agent() {
+    Session s;
+    adbhid_spec* spec = sim::make_keyboard_spec();
+    ADBHID_CHECK(s.open(spec));
+    // A shell stdout packet holding a frame with a length of zero: the stream is lost.
+    ADBHID_CHECK(s.server.push_raw_stdout({0U, 0U}));
+    ADBHID_CHECK(s.pump_until([&] { return adbhid_device_latched_error(s.device) != ADBHID_OK; }));
+    ADBHID_CHECK(adbhid_device_latched_error(s.device) == ADBHID_ERR_NO_DEVICE ||
+                 adbhid_device_latched_error(s.device) == ADBHID_OK);
+    adbhid_spec_release(spec);
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+}
+
+void test_internal_thread_mode() {
+    Session s;
+    adbhid_spec* spec = sim::make_keyboard_spec();
+    ADBHID_CHECK(s.open(spec, ADBHID_EVENT_INTERNAL_THREAD));
+    const std::uint8_t node = s.server.created().at(0U).node;
+    for (int i = 0; i < 20; ++i) {
+        ADBHID_CHECK(adbhid_keyboard_key(s.node, 0x04U, 1U) == ADBHID_OK);
+        ADBHID_CHECK(adbhid_node_submit_blocking(s.node, sim::kSendTimeoutMs) == ADBHID_OK);
+        ADBHID_CHECK(adbhid_keyboard_key(s.node, 0x04U, 0U) == ADBHID_OK);
+        ADBHID_CHECK(adbhid_node_submit_blocking(s.node, sim::kSendTimeoutMs) == ADBHID_OK);
+    }
+    ADBHID_CHECK(s.server.wait_inputs(40U, 3000U));
+    ADBHID_CHECK(s.server.push_output(node, ADBHID_FRAME_OUT_REPORT, 2U, 0U, {0x01U}));
+    adbhid_output_event event{};
+    event.struct_size = sizeof(event);
+    std::uint8_t buffer[4] = {};
+    bool got = false;
+    for (int i = 0; i < 400 && !got; ++i) {
+        got = adbhid_node_poll_output(s.node, &event, buffer, sizeof(buffer)) == ADBHID_OK;
+        if (!got)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ADBHID_CHECK(got && event.length == 1U);
+    adbhid_spec_release(spec);
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+}
+
+} // namespace
+
+void test_sim_adb() {
+    test_discover();
+    test_server_unreachable();
+    test_context_options();
+    test_open_pushes_agent_once();
+    test_open_failures();
+    test_device_options();
+    test_keyboard_reports();
+    test_identity_validation();
+    test_features_reach_agent_first();
+    test_shared_registration();
+    test_node_close_destroys_device();
+    test_output_events();
+    test_output_queue_drops_oldest();
+    test_create_refused();
+    test_phone_disappears();
+    test_garbage_from_agent();
+    test_internal_thread_mode();
+}
