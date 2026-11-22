@@ -29,6 +29,18 @@ checked against `SHA256SUMS`), same tablet and host:
 | `adbhid_verify_mouse` | Exit status 0 (no on-screen cursor was observed) |
 | After every run | No `adbhid_agent` process and no `libadbhid verify` device left on the tablet |
 
+Third run, on 2026-11-23, with a library built from this tree and an agent built with the NDK (r27c, `arm64-v8a`),
+same tablet and host:
+
+| Check | Result |
+|---|---|
+| The v2 agent answers `HELLO` (version 2), takes `RULE` frames and creates a uhid device | Works |
+| A mouse Node sends REL_X reports through `adbhid_node_submit`; `getevent` sees every one | No loss in 300 single reports, and 2000 of 2000 burst reports arrived, in each of two runs |
+| `/dev/uinput` and `/dev/uhid`, opened by the shell user | Both open |
+
+The timing of that run is in [LATENCY.md](LATENCY.md#measured). Control rules (`GET_REPORT` and `SET_REPORT` answered
+through hidraw on the phone) were not exercised against the real kernel.
+
 Whether the typed text appeared in a text field was not observed in this run.
 
 Everything else in the library is tested only against the fake adb server and the host build of the agent.
@@ -39,7 +51,7 @@ TARGET_MATRIX.md.
 
 - Every profile through the complete library (the programs in `examples/c/verify/`): Keyboard, Mouse, Toggle,
   Gamepad, Touchscreen, Touchpad, Pen, Digitizer, Raw, and the battery report.
-- Output reports and `GET_REPORT` answers on a phone.
+- Output reports, `GET_REPORT` and `SET_REPORT` through control rules (`ANSWER`, `ACCEPT`, `ASK`, `STALL`) on a phone.
 - Any device other than the Samsung Galaxy Tab S11, any Android version other than 16, and any ABI other than `arm64-v8a`.
 - Any host other than Arch Linux: Windows, macOS, Linux on AArch64.
 - Wireless debugging.

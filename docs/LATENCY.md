@@ -125,11 +125,29 @@ notices. Choose the smallest maximum report that covers the application, and lea
 disabled on latency-sensitive deployments. `validate_reports=1` adds a second linear scan of each
 generated report; disable it only after the same immutable specs have been tested against the target.
 
+## Measured on one tablet {#measured}
+
+Samsung Galaxy Tab S11 (SM-X730), Android 16, over USB from an Arch Linux host, on 2026-11-23. The PC starts a
+timer right before it sends one mouse report (REL_X of 1 or -1) and stops it when it reads the matching line from
+`adb shell getevent -t`. Every path is read through the same adb stream, so the return path adds the same cost to each and
+only the differences between rows mean anything; the absolute values are higher than the true send latency.
+300 single reports 20 ms apart, then 2000 reports at 1000 us. Two runs of each path:
+
+| Path | Latency p50 | p90 | p99 | Burst arrival-interval error p50 |
+|---|---|---|---|---|
+| libaoahid (AOA over USB) | 3.4 to 3.5 ms | 5.1 to 5.6 ms | 6.9 to 7.9 ms | about 117 us |
+| libadbhid (this library) | 5.0 ms | 6.9 to 7.3 ms | 8.8 to 9.7 ms | about 735 us |
+| `adb shell` and one `UHID_INPUT2` write per byte | 5.1 ms | 7.1 to 7.5 ms | 9.3 to 11 ms | about 730 us |
+
+`adbhid_node_submit` itself took about 90 us (p50). The library adds almost nothing to what an
+adb shell stream costs; it is about 1.5 ms behind AOA, and at 1 kHz the reports arrive in clumps because
+the adb stream batches them. The bench is `apps/aoahid_uhid_latency` in the author's workspace; it is not part of this repository.
+
 ## Not measured
 
-- The latency of `shell,v2:` against `exec:` (design goal G2): the agent was started and ran over
-  `shell,v2:` on one tablet (SM-X730), but the report path was not timed.
-- End-to-end latency over USB and over wireless debugging.
+- The latency of `shell,v2:` against `exec:` (design goal G2).
+- End-to-end latency over wireless debugging.
+- The round trip of an `ASK` control rule (a `GET_REPORT` held until `adbhid_node_reply`).
 - The cost of `validate_reports`.
 
 [TARGET_MATRIX.md](TARGET_MATRIX.md) lists what was confirmed on hardware.

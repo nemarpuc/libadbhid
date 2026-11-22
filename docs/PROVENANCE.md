@@ -6,7 +6,7 @@ in the other.
 
 | Source | Commit | What was copied | Changes here |
 |---|---|---|---|
-| libaoahid `v0.2.3` | `b2a5b6c334d927b75e52b1f4904481b47ad59dcd` | `src/hid/`, `src/profiles/`, the shape of `src/api/`, `include/` structure, `tests/unit`, `tests/golden`, `tests/fuzz`, `tests/abi`, `tests/hidtools`, `bindings/`, and `tools/` (`check_*`, `symbol-lint`, `tools/bindings/generate.py`, `generate-support-table`, `release/`, `docs/`) | Renamed `aoahid` to `adbhid` and namespace `aoa` to `adb`; the Spec factories take the identity from the placement; HID IDs and the libusb transfer pool are removed; output events and feature answers added |
+| libaoahid `v0.2.3` | `b2a5b6c334d927b75e52b1f4904481b47ad59dcd` | `src/hid/`, `src/profiles/`, the shape of `src/api/`, `include/` structure, `tests/unit`, `tests/golden`, `tests/fuzz`, `tests/abi`, `tests/hidtools`, `bindings/`, and `tools/` (`check_*`, `symbol-lint`, `tools/bindings/generate.py`, `generate-support-table`, `release/`, `docs/`) | Renamed `aoahid` to `adbhid` and namespace `aoa` to `adb`; the Spec factories take the identity from the placement; HID IDs and the libusb transfer pool are removed; output events and control rules added |
 | libaoahid `v0.2.3` | same | Not copied: `src/transport/` (libusb and AOA requests 51 to 57), `tests/fake_libusb/`, `udev/` | Replaced by `src/transport/` (adb) and `agent/` |
 | libmimusb | not recorded | The file layout rule (one `spec_<x>.cpp` and `state_<x>.cpp` per profile, `src/api` split by object), the placement and timeouts shape of `node_open`, the document set | |
 
