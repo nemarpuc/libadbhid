@@ -600,7 +600,8 @@ typedef struct adbhid_raw_report {
  * adbhid_node_poll_output); one with Feature items needs requires_feature_response 1 (the phone's
  * GET_REPORT is answered from the Node's feature answers, which adbhid_node_set_feature_answer can
  * change). A flag the descriptor does not use is refused, so each one says what the device needs.
- * Only Input reports are described by the accepted-report table. */
+ * Only Input reports are described by the accepted-report table; a descriptor with no Input
+ * report takes an empty one (report_count 0, reports may be null). */
 typedef struct adbhid_raw_options {
     uint32_t struct_size;
     uint32_t reserved;
@@ -1112,9 +1113,10 @@ adbhid_spec_create_digitizer(const adbhid_digitizer_options* options, adbhid_spe
 /* adbhid_spec_create_raw
  * Makes a Spec from the caller's own HID report descriptor.
  * Returns: As every factory, ADBHID_OK through ADBHID_ERR_OVERFLOW; ADBHID_ERR_PARAM also for a
- * descriptor that does not parse or does not match the report table; ADBHID_ERR_UNSUPPORTED
- * without the acknowledgement, with requires_output or requires_feature_response set, or for a
- * long item or a construct the parser does not handle. */
+ * descriptor with an item that runs past its end, a Report ID the table cannot name, or one that
+ * does not match the report table; ADBHID_ERR_UNSUPPORTED without the acknowledgement, or when
+ * the descriptor has Output or Feature items and requires_output or requires_feature_response
+ * is not set. Nothing else about the descriptor is judged. */
 ADBHID_API adbhid_result ADBHID_CALL adbhid_spec_create_raw(const adbhid_raw_options* options,
                                                             adbhid_spec** out_spec);
 

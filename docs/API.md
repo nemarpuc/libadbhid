@@ -400,7 +400,7 @@ the header adds no type aliases. It adds two things:
   result; see [PROFILES.md](PROFILES.md#hardware-status) for what has been
   tested;
 - `profile_kind`;
-- `reports` / `report_count`: every Input Report ID and its exact wire length;
+- `reports` / `report_count`: every Input Report ID and its exact wire length (empty when the descriptor has no Input report);
 - `descriptor_length`.
 
 ## Close and destroy {#close-and-destroy}
@@ -1001,7 +1001,7 @@ Makes a Spec from the caller's own HID report descriptor.
 
 **Threads:** Context domain.
 
-**Returns:** As every factory, ADBHID_OK through ADBHID_ERR_OVERFLOW; ADBHID_ERR_PARAM also for a descriptor that does not parse or does not match the report table; ADBHID_ERR_UNSUPPORTED without the acknowledgement, with requires_output or requires_feature_response set, or for a long item or a construct the parser does not handle.
+**Returns:** As every factory, ADBHID_OK through ADBHID_ERR_OVERFLOW; ADBHID_ERR_PARAM also for a descriptor with an item that runs past its end, a Report ID the table cannot name, or one that does not match the report table; ADBHID_ERR_UNSUPPORTED without the acknowledgement, or when the descriptor has Output or Feature items and requires_output or requires_feature_response is not set. Nothing else about the descriptor is judged.
 
 #### adbhid_spec_retain
 

@@ -18,6 +18,13 @@ is dated and states whether the release was verified on hardware.
 ### Changed
 
 - The agent accepts `FEATURE` frames after `CREATE`.
+- `adbhid_spec_create_raw` no longer judges the descriptor. It reads item boundaries (short and long items) and
+  works out the wire length of each report, and refuses only what it cannot represent: an item that runs past the
+  end, a Report ID outside 1-255 or after unnumbered data, an arithmetic overflow, a table that does not match the
+  Input reports, Output or Feature items without `requires_output` / `requires_feature_response`. Usages, Logical
+  and Physical extents, Units, Collections, Delimiters, reserved tags and flag bits, field widths and spans are the
+  phone's HID parser's to judge when the device is created. A descriptor with no Input report takes an empty
+  accepted-report table. Generated profiles are validated as before.
 
 ## [0.1.0] - 2026-11-22
 

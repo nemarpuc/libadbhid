@@ -470,9 +470,9 @@ Output or Feature report longer than 4096 bytes is `ADBHID_ERR_OVERFLOW`.
   the earlier answer for that Report ID. The agent keeps 16 answers per Node.
   A `SET_REPORT` the phone sends arrives as an `ADBHID_OUTPUT_SET_REPORT` event.
 
-The descriptor is parsed and checked (short items only, no reserved items,
-required Global/Local state present, field spans per HID 1.11 §8.4, see
-[LIMITS.md](LIMITS.md#library-limits)). `adbhid_raw_submit(node, report,
+The descriptor is read for what the library needs (the wire length of each report, see
+[LIMITS.md](LIMITS.md#library-limits)); whether the phone's HID parser accepts it is
+the phone's answer, given when the device is created. `adbhid_raw_submit(node, report,
 length, send_timeout_ms)` checks the report against the accepted ID and length (and that
 trailing padding bits are zero), copies it, and queues it. No state, neutral
 report, or transition is generated; `adbhid_node_submit` does not apply to Raw

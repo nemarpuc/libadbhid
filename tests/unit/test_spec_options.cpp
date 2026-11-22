@@ -830,6 +830,10 @@ void test_raw_options() {
     base.acknowledges_no_android_support = 1U;
     using O = adbhid_raw_options;
     static constexpr adbhid_raw_report wrong_length{{1U, 1U, {}}, 3U};
+    // Eight LEDs and nothing else: no Input report, so no accepted-report table.
+    static constexpr std::array<std::uint8_t, 19U> output_only{
+        0x05U, 0x01U, 0x09U, 0x06U, 0xA1U, 0x01U, 0x15U, 0x00U, 0x25U, 0x01U,
+        0x75U, 0x01U, 0x95U, 0x08U, 0x09U, 0x01U, 0x91U, 0x02U, 0xC0U};
     check_cases<O>(
         base, adbhid_spec_create_raw,
         {
@@ -842,10 +846,18 @@ void test_raw_options() {
             {[](O* o) { o->requires_output = 1U; }, ADBHID_ERR_PARAM, "raw.descriptor"},
             {[](O* o) { o->requires_feature_response = 1U; }, ADBHID_ERR_PARAM, "raw.descriptor"},
             {[](O* o) { o->reports = nullptr; }, ADBHID_ERR_UNSET_FIELD, "raw.reports"},
-            {[](O* o) { o->report_count = 0U; }, ADBHID_ERR_UNSET_FIELD, "raw.reports"},
+            {[](O* o) { o->report_count = 0U; }, ADBHID_ERR_PARAM, "raw.reports"},
             {[](O* o) { o->report_count = 257U; }, ADBHID_ERR_OVERFLOW, "raw.reports"},
             {[](O* o) { o->reports = &wrong_length; }, ADBHID_ERR_PARAM, nullptr},
             {[](O* o) { o->descriptor = nullptr; }, ADBHID_ERR_UNSET_FIELD, "raw.descriptor"},
+            {[](O* o) {
+                 o->descriptor = output_only.data();
+                 o->descriptor_length = output_only.size();
+                 o->reports = nullptr;
+                 o->report_count = 0U;
+                 o->requires_output = 1U;
+             },
+             ADBHID_OK, nullptr},
         });
 }
 

@@ -44,9 +44,10 @@ void test_raw_report_id_order() {
     const std::array<std::uint8_t, 19> range_exceeds_size{
         0x05U, 0x01U, 0x09U, 0x06U, 0xA1U, 0x01U, 0x85U, 0x01U, 0x15U, 0x00U,
         0x25U, 0x03U, 0x75U, 0x01U, 0x95U, 0x01U, 0x81U, 0x02U, 0xC0U};
+    // A Logical Maximum that does not fit the Report Size does not change the report length.
     ADBHID_CHECK(
         adb::hid::validate_raw(range_exceeds_size.data(), range_exceeds_size.size(), &report, 1U)
-            .result == ADBHID_ERR_PARAM);
+            .result == ADBHID_OK);
 }
 
 void test_raw_report_table_report_id_rules() {
@@ -153,19 +154,18 @@ void test_raw_output_and_feature() {
     ADBHID_CHECK(check(input_only.data(), input_only.size(), true, false) == ADBHID_ERR_PARAM);
     ADBHID_CHECK(check(input_only.data(), input_only.size(), false, true) == ADBHID_ERR_PARAM);
 
-    // Output and Feature items are checked like Input items: bit 7 (Volatile) is theirs alone.
+    // Output and Feature items are counted like Input items; the flag bits are the target's.
     auto volatile_output = kKeyboardWithLeds;
     volatile_output[35] = 0x82U; // the LED item: Data, Variable, Absolute, Volatile
     ADBHID_CHECK(check(volatile_output.data(), volatile_output.size(), true, true) == ADBHID_OK);
     auto volatile_input = kKeyboardWithLeds;
     volatile_input[23] = 0x82U; // the same bit on an Input item is reserved
-    ADBHID_CHECK(check(volatile_input.data(), volatile_input.size(), true, true) ==
-                 ADBHID_ERR_PARAM);
-    // A data Output item with no Usage is refused like an Input item.
+    ADBHID_CHECK(check(volatile_input.data(), volatile_input.size(), true, true) == ADBHID_OK);
+    // A data Output item with no Usage is the target's padding.
     auto no_usage = kKeyboardWithLeds;
     no_usage[26] = 0x35U; // Usage Minimum becomes Physical Minimum
     no_usage[28] = 0x45U; // Usage Maximum becomes Physical Maximum
-    ADBHID_CHECK(check(no_usage.data(), no_usage.size(), true, true) == ADBHID_ERR_PARAM);
+    ADBHID_CHECK(check(no_usage.data(), no_usage.size(), true, true) == ADBHID_OK);
 
     // An Output or Feature report has to fit one uhid event (4096 bytes).
     std::vector<std::uint8_t> oversized(kKeyboardWithLeds.begin(), kKeyboardWithLeds.end() - 1U);

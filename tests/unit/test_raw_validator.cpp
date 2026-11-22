@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 libadbhid contributors
-/* The raw-descriptor validator: the parser state rules of the target HID parser, Local
- * state and delimiters, arithmetic limits and failure paths, required control items, the
- * strict HID 1.11 encoding rules, and a table of malformed descriptors and report tables
- * with the result and field each one is refused with. No USB transport is involved. */
+/* The raw-descriptor validator: what the library takes from a descriptor (the wire length of each
+ * report, and what the target's parser is asked to hold), Local state and delimiters, arithmetic
+ * limits and failure paths, the structure it leaves to the target, and a table of descriptors and
+ * report tables with the result and field each one is given. No transport is involved. */
 #include "hid/validator.hpp"
 #include "test.hpp"
 
@@ -196,19 +196,6 @@ void test_target_neutral_raw_requirements() {
         ADBHID_CHECK(result.result == ADBHID_OK);
         ADBHID_CHECK(requirements.maximum_usages == 12289U);
     }
-    {
-        auto descriptor = application_preamble();
-        append_globals(&descriptor, 1U, 1U);
-        // The audited target's inclusive u32 loop can wrap for some Local
-        // states when the raw Maximum is UINT32_MAX. The validated raw subset
-        // conservatively rejects every such Maximum as project policy.
-        descriptor.insert(descriptor.end(), {0x1BU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0x2BU, 0xFFU, 0xFFU,
-                                             0xFFU, 0xFFU, 0x81U, 0x02U, 0xC0U});
-        const adbhid_raw_report report = idless_report(1U);
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_UNSUPPORTED);
-    }
 }
 
 void test_local_state_and_delimiters() {
@@ -262,77 +249,62 @@ void test_local_state_and_delimiters() {
         ADBHID_CHECK(requirements.maximum_fields_per_report == 0U);
         ADBHID_CHECK(requirements.maximum_usages == 5U);
     }
-    for (const std::vector<std::uint8_t>& suffix :
-         {std::vector<std::uint8_t>{0xA9U, 0x01U, 0xA9U, 0x01U},
-          std::vector<std::uint8_t>{0xA9U, 0x00U}}) {
-        auto descriptor = application_preamble();
-        descriptor.insert(descriptor.end(), suffix.begin(), suffix.end());
-        descriptor.push_back(0xC0U);
-        const adbhid_raw_report report = idless_report(1U);
-        adb::hid::DescriptorRequirements requirements{99U, 99U, 99U, 99U, 99U};
-        const adb::hid::ValidationIssue result = adb::hid::validate_raw(
-            descriptor.data(), descriptor.size(), &report, 1U, nullptr, &requirements);
-        ADBHID_CHECK(result.result == ADBHID_ERR_PARAM);
-        ADBHID_CHECK(requirements.maximum_fields_per_report == 0U);
-        ADBHID_CHECK(requirements.maximum_global_stack_depth == 0U);
-        ADBHID_CHECK(requirements.maximum_report_size_bits == 0U);
-        ADBHID_CHECK(requirements.maximum_usages == 0U);
-        ADBHID_CHECK(requirements.maximum_report_data_bits == 0U);
+    {
+        // Delimiters that nest, close without opening or stay open do not change what a report
+        // holds; whether the target parser takes them is its answer. No Input item, so no report.
+        for (const std::vector<std::uint8_t>& suffix :
+             {std::vector<std::uint8_t>{0xA9U, 0x01U, 0xA9U, 0x01U},
+              std::vector<std::uint8_t>{0xA9U, 0x00U}, std::vector<std::uint8_t>{0xA9U, 0x01U}}) {
+            auto descriptor = application_preamble();
+            descriptor.insert(descriptor.end(), suffix.begin(), suffix.end());
+            descriptor.push_back(0xC0U);
+            ADBHID_CHECK(
+                adb::hid::validate_raw(descriptor.data(), descriptor.size(), nullptr, 0U).result ==
+                ADBHID_OK);
+        }
     }
     {
+        // A Usage range that ends below its start counts nothing.
         auto descriptor = application_preamble();
         append_globals(&descriptor, 1U, 1U);
         descriptor.insert(descriptor.end(), {0x19U, 0x05U, 0x29U, 0x04U, 0x81U, 0x02U, 0xC0U});
         const adbhid_raw_report report = idless_report(1U);
-        adb::hid::DescriptorRequirements requirements{99U, 99U, 99U, 99U, 99U};
-        const adb::hid::ValidationIssue result = adb::hid::validate_raw(
-            descriptor.data(), descriptor.size(), &report, 1U, nullptr, &requirements);
-        ADBHID_CHECK(result.result == ADBHID_ERR_PARAM);
+        adb::hid::DescriptorRequirements requirements{};
+        ADBHID_CHECK(adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U,
+                                            nullptr, &requirements)
+                         .result == ADBHID_OK);
+        ADBHID_CHECK(requirements.maximum_usages == 1U);
         ADBHID_CHECK(requirements.maximum_fields_per_report == 0U);
-        ADBHID_CHECK(requirements.maximum_global_stack_depth == 0U);
-        ADBHID_CHECK(requirements.maximum_report_size_bits == 0U);
-        ADBHID_CHECK(requirements.maximum_usages == 0U);
-        ADBHID_CHECK(requirements.maximum_report_data_bits == 0U);
     }
     {
-        // HID 1.11 section 6.2.2.8 forbids delimiter aliases for an
-        // Application Collection Usage.
-        const std::vector<std::uint8_t> descriptor{0x05U, 0x01U, 0xA9U, 0x01U, 0x09U, 0x06U,
-                                                   0xA9U, 0x00U, 0xA1U, 0x01U, 0xC0U};
-        const adbhid_raw_report report = idless_report(1U);
+        // Delimiters around the Usages of an Application Collection, of an Array item, or left
+        // open at a Main item are not the library's to refuse.
+        const std::vector<std::uint8_t> application{0x05U, 0x01U, 0xA9U, 0x01U, 0x09U, 0x06U,
+                                                    0xA9U, 0x00U, 0xA1U, 0x01U, 0xC0U};
         ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
-    }
-    {
-        // The same section forbids delimiter aliases for Array items.
-        auto descriptor = application_preamble();
-        append_globals(&descriptor, 8U, 1U);
-        descriptor.insert(descriptor.end(),
-                          {0xA9U, 0x01U, 0x09U, 0x04U, 0xA9U, 0x00U, 0x81U, 0x00U, 0xC0U});
+            adb::hid::validate_raw(application.data(), application.size(), nullptr, 0U).result ==
+            ADBHID_OK);
         const adbhid_raw_report report = idless_report(1U);
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
-    }
-    {
-        // A delimiter set brackets alternatives and must close before the
-        // consuming Main item.
-        auto descriptor = application_preamble();
-        append_globals(&descriptor, 1U, 1U);
-        descriptor.insert(descriptor.end(), {0xA9U, 0x01U, 0x09U, 0x01U, 0x81U, 0x02U, 0xC0U});
-        const adbhid_raw_report report = idless_report(1U);
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
+        auto array = application_preamble();
+        append_globals(&array, 8U, 1U);
+        array.insert(array.end(), {0xA9U, 0x01U, 0x09U, 0x04U, 0xA9U, 0x00U, 0x81U, 0x00U, 0xC0U});
+        ADBHID_CHECK(adb::hid::validate_raw(array.data(), array.size(), &report, 1U).result ==
+                     ADBHID_OK);
+        auto open = application_preamble();
+        append_globals(&open, 1U, 1U);
+        open.insert(open.end(), {0xA9U, 0x01U, 0x09U, 0x01U, 0x81U, 0x02U, 0xC0U});
+        ADBHID_CHECK(adb::hid::validate_raw(open.data(), open.size(), &report, 1U).result ==
+                     ADBHID_OK);
     }
 }
 
+// The wire length of a report is all the library takes from a data item: Report Size times Report
+// Count, summed per Report ID. A range, a width or a flag the target parser would object to is
+// the target's answer, given when the device is created.
 void test_raw_arithmetic_and_failure_paths() {
     {
-        // With nonnegative Logical Minimum, HID 1.11 section 6.2.2.7 and
-        // hid_parser_global() interpret the Maximum item as unsigned even
-        // though the target stores its bit pattern in an s32.
+        // With a nonnegative Logical Minimum the Maximum item is unsigned (HID 1.11 section
+        // 6.2.2.7), and none of the extents changes the length.
         auto descriptor = application_preamble();
         descriptor.insert(descriptor.end(),
                           {0x15U, 0x00U, 0x27U, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0x75U, 0x20U, 0x95U,
@@ -341,55 +313,38 @@ void test_raw_arithmetic_and_failure_paths() {
         ADBHID_CHECK(
             adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
             ADBHID_OK);
-
-        descriptor[14U] = 0x1FU; // Report Size 31 cannot represent 0xffffffff.
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
-    }
-    {
-        auto descriptor = application_preamble();
-        descriptor.insert(descriptor.end(),
-                          {0x15U, 0xFFU, 0x27U, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0x75U, 0x20U, 0x95U,
-                           0x01U, 0x09U, 0x01U, 0x81U, 0x02U, 0xC0U});
-        const adbhid_raw_report report = idless_report(4U);
-        // Minimum -1 makes the four-byte Maximum signed, so 0xffffffff is -1.
+        descriptor[14U] = 0x1FU; // Report Size 31 cannot hold 0xffffffff; the length is the same.
         ADBHID_CHECK(
             adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
             ADBHID_OK);
-        // A signed 0x80000000 Maximum is below -1.
+        // A Logical Maximum below the Minimum is likewise left to the target.
         descriptor[9U] = 0x00U;
         descriptor[10U] = 0x00U;
         descriptor[11U] = 0x00U;
         descriptor[12U] = 0x80U;
         ADBHID_CHECK(
             adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
+            ADBHID_OK);
     }
     {
-        auto descriptor = application_preamble();
-        append_globals(&descriptor, 33U, 1U);
-        descriptor.insert(descriptor.end(), {0x09U, 0x01U, 0x81U, 0x01U, 0xC0U});
-        const adbhid_raw_report report = idless_report(5U);
-        adb::hid::DescriptorRequirements requirements{99U, 99U, 99U, 99U, 99U};
-        const adb::hid::ValidationIssue result = adb::hid::validate_raw(
-            descriptor.data(), descriptor.size(), &report, 1U, nullptr, &requirements);
-        ADBHID_CHECK(result.result == ADBHID_ERR_PARAM);
-        ADBHID_CHECK(requirements.maximum_fields_per_report == 0U);
-        ADBHID_CHECK(requirements.maximum_global_stack_depth == 0U);
-        ADBHID_CHECK(requirements.maximum_report_size_bits == 0U);
-        ADBHID_CHECK(requirements.maximum_usages == 0U);
-        ADBHID_CHECK(requirements.maximum_report_data_bits == 0U);
-    }
-    {
-        // The second 31-bit value begins at bit 31 and spans five bytes.
-        auto descriptor = application_preamble();
-        append_globals(&descriptor, 31U, 2U);
-        descriptor.insert(descriptor.end(), {0x09U, 0x01U, 0x81U, 0x02U, 0xC0U});
-        const adbhid_raw_report report = idless_report(8U);
-        const adb::hid::ValidationIssue result =
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U);
-        ADBHID_CHECK(result.result == ADBHID_ERR_PARAM);
+        // A field wider than 32 bits, or one that spans five bytes, only adds bits.
+        auto wide = application_preamble();
+        append_globals(&wide, 33U, 1U);
+        wide.insert(wide.end(), {0x09U, 0x01U, 0x81U, 0x01U, 0xC0U});
+        const adbhid_raw_report five = idless_report(5U);
+        adb::hid::DescriptorRequirements requirements{};
+        ADBHID_CHECK(
+            adb::hid::validate_raw(wide.data(), wide.size(), &five, 1U, nullptr, &requirements)
+                .result == ADBHID_OK);
+        ADBHID_CHECK(requirements.maximum_report_size_bits == 33U);
+        ADBHID_CHECK(requirements.maximum_report_data_bits == 33U);
+
+        auto span = application_preamble();
+        append_globals(&span, 31U, 2U);
+        span.insert(span.end(), {0x09U, 0x01U, 0x81U, 0x02U, 0xC0U});
+        const adbhid_raw_report eight = idless_report(8U);
+        ADBHID_CHECK(adb::hid::validate_raw(span.data(), span.size(), &eight, 1U).result ==
+                     ADBHID_OK);
     }
     {
         auto descriptor = application_preamble();
@@ -405,179 +360,173 @@ void test_raw_arithmetic_and_failure_paths() {
             ADBHID_ERR_OVERFLOW);
     }
     {
+        // An Output item needs requires_output: the reports it describes come back to the caller.
         auto descriptor = application_preamble();
         append_globals(&descriptor, 1U, 1U);
         descriptor.insert(descriptor.end(), {0x09U, 0x01U, 0x91U, 0x02U, 0xC0U});
-        const adbhid_raw_report report = idless_report(1U);
         const adb::hid::ValidationIssue result =
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U);
+            adb::hid::validate_raw(descriptor.data(), descriptor.size(), nullptr, 0U);
         ADBHID_CHECK(result.result == ADBHID_ERR_UNSUPPORTED);
     }
     {
+        // A long item (HID 1.11 section 6.2.2.3) is stepped over; one that is cut off is refused
+        // because its end is not known.
         auto descriptor = application_preamble();
         append_globals(&descriptor, 1U, 1U);
         descriptor.insert(descriptor.end(), {0x09U, 0x01U, 0x81U, 0x02U, 0xC0U});
-        // In the selected target's fetch_item(), every tag-15 prefix denotes
-        // a long item, not only the canonical FE prefix.
-        descriptor.insert(descriptor.end(), {0xF0U, 0x00U, 0x00U});
         const adbhid_raw_report report = idless_report(1U);
-        const adb::hid::ValidationIssue result =
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U);
-        ADBHID_CHECK(result.result == ADBHID_ERR_UNSUPPORTED);
+        auto with_long = descriptor;
+        with_long.insert(with_long.end(), {0xFEU, 0x02U, 0x10U, 0xAAU, 0xBBU});
+        ADBHID_CHECK(
+            adb::hid::validate_raw(with_long.data(), with_long.size(), &report, 1U).result ==
+            ADBHID_OK);
+        auto cut = descriptor;
+        cut.insert(cut.end(), {0xFEU, 0x05U, 0x10U, 0xAAU});
+        ADBHID_CHECK(adb::hid::validate_raw(cut.data(), cut.size(), &report, 1U).result ==
+                     ADBHID_ERR_PARAM);
+        auto header_cut = descriptor;
+        header_cut.insert(header_cut.end(), {0xFEU, 0x00U});
+        ADBHID_CHECK(
+            adb::hid::validate_raw(header_cut.data(), header_cut.size(), &report, 1U).result ==
+            ADBHID_ERR_PARAM);
     }
     {
+        // Items the parser has no use for are passed over: a reserved Global tag, Physical and Unit
+        // items with or without their companions, a transient Unit, a Unit Exponent of any size.
+        for (const std::vector<std::uint8_t>& extra :
+             {std::vector<std::uint8_t>{0xC5U, 0x00U},
+              std::vector<std::uint8_t>{0x35U, 0x00U, 0x45U, 0x01U, 0x55U, 0x0CU, 0x65U, 0x11U},
+              std::vector<std::uint8_t>{0x65U, 0x11U, 0x65U, 0x00U},
+              std::vector<std::uint8_t>{0x65U, 0x11U}, std::vector<std::uint8_t>{0x65U, 0x05U},
+              std::vector<std::uint8_t>{0x67U, 0x11U, 0x00U, 0x00U, 0x10U},
+              std::vector<std::uint8_t>{0x55U, 0xFCU},
+              std::vector<std::uint8_t>{0x07U, 0x00U, 0x00U, 0x01U, 0x00U},
+              std::vector<std::uint8_t>{0x15U, 0x02U, 0x25U, 0x01U}}) {
+            auto descriptor = application_preamble();
+            append_globals(&descriptor, 1U, 1U);
+            descriptor.insert(descriptor.end(), extra.begin(), extra.end());
+            descriptor.insert(descriptor.end(), {0x09U, 0x01U, 0x81U, 0x02U, 0xC0U});
+            const adbhid_raw_report report = idless_report(1U);
+            ADBHID_CHECK(
+                adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
+                ADBHID_OK);
+        }
+    }
+    {
+        // Pushes and Pops that do not pair up leave the state as it is.
         auto descriptor = application_preamble();
+        descriptor.insert(descriptor.end(), {0xB4U, 0xA4U});
         append_globals(&descriptor, 1U, 1U);
         descriptor.insert(descriptor.end(), {0x09U, 0x01U, 0x81U, 0x02U, 0xC0U});
-        // hid_open_report() rejects a Local delimiter left open at EOF.
-        descriptor.insert(descriptor.end(), {0xA9U, 0x01U});
-        const adbhid_raw_report report = idless_report(1U);
-        const adb::hid::ValidationIssue result =
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U);
-        ADBHID_CHECK(result.result == ADBHID_ERR_PARAM);
-    }
-    {
-        auto descriptor = application_preamble();
-        // hid_add_field() checks logical ordering before it discards a
-        // Constant padding item that has no local Usage.
-        descriptor.insert(descriptor.end(), {0x15U, 0x02U, 0x25U, 0x01U, 0x75U, 0x08U, 0x95U, 0x01U,
-                                             0x81U, 0x01U, 0xC0U});
-        const adbhid_raw_report report = idless_report(1U);
-        const adb::hid::ValidationIssue result =
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U);
-        ADBHID_CHECK(result.result == ADBHID_ERR_PARAM);
-    }
-    {
-        auto descriptor = application_preamble();
-        // HID 1.11 section 6.2.2.7 reserves Global tags 12 through 15;
-        // C5 00 is a one-byte tag-12 Global item. hid_parser_global() in the
-        // exact audited target revision rejects unknown Global tags.
-        descriptor.insert(descriptor.end(), {0xC5U, 0x00U});
-        append_globals(&descriptor, 1U, 1U);
-        descriptor.insert(descriptor.end(), {0x09U, 0x01U, 0x81U, 0x02U, 0xC0U});
-        const adbhid_raw_report report = idless_report(1U);
-        const adb::hid::ValidationIssue result =
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U);
-        ADBHID_CHECK(result.result == ADBHID_ERR_PARAM);
-    }
-    {
-        auto descriptor = application_preamble();
-        // HID 1.11 section 6.2.2.7 defines tags 3 through 6 as Physical
-        // Minimum, Physical Maximum, Unit Exponent, and Unit. The exact target
-        // hid_parser_global() accepts each of them.
-        descriptor.insert(descriptor.end(),
-                          {0x35U, 0x00U, 0x45U, 0x01U, 0x55U, 0x0CU, 0x65U, 0x11U});
-        append_globals(&descriptor, 1U, 1U);
-        descriptor.insert(descriptor.end(), {0x09U, 0x01U, 0x81U, 0x02U, 0xC0U});
-        const adbhid_raw_report report = idless_report(1U);
-        const adb::hid::ValidationIssue result =
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U);
-        ADBHID_CHECK(result.result == ADBHID_OK);
-    }
-    {
-        auto descriptor = application_preamble();
-        append_globals(&descriptor, 1U, 1U);
-        // Unit None before the Main item removes the HUT 1.7 section 3.3
-        // metadata condition; a transient earlier Unit does not qualify the
-        // later Input after Global state is explicitly reset to zero.
-        descriptor.insert(descriptor.end(),
-                          {0x65U, 0x11U, 0x65U, 0x00U, 0x09U, 0x01U, 0x81U, 0x02U, 0xC0U});
         const adbhid_raw_report report = idless_report(1U);
         ADBHID_CHECK(
             adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
             ADBHID_OK);
-    }
-    {
-        auto descriptor = application_preamble();
-        append_globals(&descriptor, 1U, 1U);
-        // HUT 1.7 section 3.3 requires Physical Minimum, Physical Maximum,
-        // and Unit Exponent when a non-None Unit qualifies any data Main item,
-        // including Constant padding with no local Usage.
-        descriptor.insert(descriptor.end(), {0x65U, 0x11U, 0x81U, 0x01U, 0xC0U});
-        const adbhid_raw_report report = idless_report(1U);
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
-    }
-    for (std::uint32_t omitted = 0U; omitted < 3U; ++omitted) {
-        auto descriptor = application_preamble();
-        append_globals(&descriptor, 1U, 1U);
-        if (omitted != 0U) {
-            descriptor.insert(descriptor.end(), {0x35U, 0x00U});
-        }
-        if (omitted != 1U) {
-            descriptor.insert(descriptor.end(), {0x45U, 0x01U});
-        }
-        if (omitted != 2U) {
-            descriptor.insert(descriptor.end(), {0x55U, 0x0CU});
-        }
-        descriptor.insert(descriptor.end(), {0x65U, 0x11U, 0x09U, 0x01U, 0x81U, 0x02U, 0xC0U});
-        const adbhid_raw_report report = idless_report(1U);
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
-    }
-    {
-        auto descriptor = application_preamble();
-        append_globals(&descriptor, 1U, 1U);
-        descriptor.insert(descriptor.end(),
-                          {0x35U, 0x00U, 0x45U, 0x01U, 0x55U, 0x0CU, 0x65U, 0x11U, 0xA4U, 0x65U,
-                           0x00U, 0xB4U, 0x09U, 0x01U, 0x81U, 0x02U, 0xC0U});
-        const adbhid_raw_report report = idless_report(1U);
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_OK);
-    }
-    {
-        auto descriptor = application_preamble();
-        // The target tolerates legacy full-byte sign extension, but HID 1.11
-        // section 6.2.2.7 defines the Unit Exponent as a four-bit code.
-        descriptor.insert(descriptor.end(), {0x55U, 0xFCU});
-        append_globals(&descriptor, 1U, 1U);
-        descriptor.insert(descriptor.end(), {0x09U, 0x01U, 0x81U, 0x02U, 0xC0U});
-        const adbhid_raw_report report = idless_report(1U);
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
     }
 }
 
-void test_required_control_items_and_collection_usage() {
+// Whether a collection has a Usage, whether control data carries its Usage Page, Usage and
+// Logical extents, how the Collections nest, what the flag bits of a Main item are: the library
+// does not check any of it.
+void test_structure_the_target_decides() {
     const adbhid_raw_report report = idless_report(1U);
-    const auto check_rejected = [&report](const std::vector<std::uint8_t>& descriptor) {
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
+    const auto check_accepted = [&report](const std::vector<std::uint8_t>& descriptor,
+                                          const bool has_input) {
+        ADBHID_CHECK(adb::hid::validate_raw(descriptor.data(), descriptor.size(),
+                                            has_input ? &report : nullptr, has_input ? 1U : 0U)
+                         .result == ADBHID_OK);
     };
 
-    // HID 1.11 section 6.2.2.6: every Collection has an associated Usage.
-    check_rejected({0x05U, 0x01U, 0xA1U, 0x01U, 0xC0U});
+    check_accepted({0x05U, 0x01U, 0xA1U, 0x01U, 0xC0U}, false); // a Collection without a Usage
+    check_accepted({0x05U, 0x01U, 0x09U, 0x06U}, false);        // no Collection at all
+    check_accepted({0xC0U, 0x05U, 0x01U, 0x09U, 0x06U, 0xA1U, 0x01U, 0xC0U}, false);
+    check_accepted({0x05U, 0x01U, 0x09U, 0x06U, 0xA1U, 0x01U}, false);        // never closed
+    check_accepted({0x05U, 0x01U, 0x09U, 0x01U, 0xA1U, 0x00U, 0xC0U}, false); // top level Physical
 
-    // HID 1.11 section 6.2.2.2: each non-constant control-data Main item
-    // needs Usage Page, Usage, Logical Minimum, Logical Maximum, Report Size,
-    // and Report Count. The collection preamble consumes its own local Usage.
+    // Control data without its Usage, Logical Minimum, Logical Maximum or Usage Page: the target
+    // takes a data item with no Usage as padding.
     for (const std::vector<std::uint8_t>& globals :
-         {// Missing Usage for the Input item.
-          std::vector<std::uint8_t>{0x15U, 0x00U, 0x25U, 0x01U, 0x75U, 0x01U, 0x95U, 0x01U},
-          // Missing explicit Logical Minimum.
+         {std::vector<std::uint8_t>{0x15U, 0x00U, 0x25U, 0x01U, 0x75U, 0x01U, 0x95U, 0x01U},
           std::vector<std::uint8_t>{0x09U, 0x01U, 0x25U, 0x01U, 0x75U, 0x01U, 0x95U, 0x01U},
-          // Missing explicit Logical Maximum.
           std::vector<std::uint8_t>{0x09U, 0x01U, 0x15U, 0x00U, 0x75U, 0x01U, 0x95U, 0x01U}}) {
         auto descriptor = application_preamble();
         descriptor.insert(descriptor.end(), globals.begin(), globals.end());
         descriptor.insert(descriptor.end(), {0x81U, 0x02U, 0xC0U});
-        check_rejected(descriptor);
+        check_accepted(descriptor, true);
+    }
+    check_accepted({0x0BU, 0x06U, 0x00U, 0x01U, 0x00U, 0xA1U, 0x01U, 0x0BU,
+                    0x01U, 0x00U, 0x01U, 0x00U, 0x15U, 0x00U, 0x25U, 0x01U,
+                    0x75U, 0x01U, 0x95U, 0x01U, 0x81U, 0x02U, 0xC0U},
+                   true);
+
+    // A reserved Main tag or item type is passed over, and so is a reserved Local tag.
+    for (const std::vector<std::uint8_t>& extra :
+         {std::vector<std::uint8_t>{0xD0U}, std::vector<std::uint8_t>{0x0DU, 0x00U},
+          std::vector<std::uint8_t>{0x69U, 0x00U}, std::vector<std::uint8_t>{0x0CU}}) {
+        auto descriptor = application_preamble();
+        append_globals(&descriptor, 1U, 1U);
+        descriptor.insert(descriptor.end(), {0x09U, 0x01U});
+        descriptor.insert(descriptor.end(), extra.begin(), extra.end());
+        descriptor.insert(descriptor.end(), {0x81U, 0x02U, 0xC0U});
+        check_accepted(descriptor, true);
     }
 
-    // A four-byte Usage embeds its Usage Page, but HID 1.11 section 6.2.2.2
-    // still lists the Usage Page item itself as required descriptor state.
-    const std::vector<std::uint8_t> missing_usage_page{
-        0x0BU, 0x06U, 0x00U, 0x01U, 0x00U, 0xA1U, 0x01U, 0x0BU, 0x01U, 0x00U, 0x01U, 0x00U,
-        0x15U, 0x00U, 0x25U, 0x01U, 0x75U, 0x01U, 0x95U, 0x01U, 0x81U, 0x02U, 0xC0U};
-    check_rejected(missing_usage_page);
+    // Reserved Collection types, reserved flag bits, Buffered Bytes off a byte boundary and
+    // delimiters on an Input item.
+    {
+        auto descriptor = application_preamble();
+        descriptor.insert(descriptor.end(), {0x09U, 0x01U, 0xA1U, 0x07U});
+        append_globals(&descriptor, 1U, 1U);
+        descriptor.insert(descriptor.end(), {0x09U, 0x01U, 0x81U, 0x02U, 0xC0U, 0xC0U});
+        check_accepted(descriptor, true);
+    }
+    for (const std::vector<std::uint8_t>& input :
+         {std::vector<std::uint8_t>{0x82U, 0x80U, 0x00U},
+          std::vector<std::uint8_t>{0x82U, 0x00U, 0x02U}}) {
+        auto descriptor = application_preamble();
+        append_globals(&descriptor, 1U, 1U);
+        descriptor.insert(descriptor.end(), {0x09U, 0x01U});
+        descriptor.insert(descriptor.end(), input.begin(), input.end());
+        descriptor.push_back(0xC0U);
+        check_accepted(descriptor, true);
+    }
+    {
+        auto descriptor = application_preamble();
+        append_globals(&descriptor, 1U, 1U);
+        descriptor.insert(descriptor.end(), {0x09U, 0x01U, 0x81U, 0x02U, 0x75U, 0x08U, 0x95U, 0x01U,
+                                             0x09U, 0x02U, 0x82U, 0x00U, 0x01U, 0xC0U});
+        const adbhid_raw_report two = idless_report(2U);
+        ADBHID_CHECK(
+            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &two, 1U).result ==
+            ADBHID_OK);
+    }
+    for (const std::vector<std::uint8_t>& delimited :
+         {std::vector<std::uint8_t>{0xA9U, 0x02U, 0x09U, 0x01U, 0xA9U, 0x00U, 0x81U, 0x02U},
+          std::vector<std::uint8_t>{0xA9U, 0x01U, 0x09U, 0x01U, 0xA9U, 0x00U, 0x81U, 0x01U}}) {
+        auto descriptor = application_preamble();
+        append_globals(&descriptor, 1U, 1U);
+        descriptor.insert(descriptor.end(), delimited.begin(), delimited.end());
+        descriptor.push_back(0xC0U);
+        check_accepted(descriptor, true);
+    }
+    // A Usage Minimum that is extended while the Maximum is short.
+    {
+        auto descriptor = application_preamble();
+        append_globals(&descriptor, 1U, 1U);
+        descriptor.insert(descriptor.end(),
+                          {0x1BU, 0x01U, 0x00U, 0x01U, 0x00U, 0x29U, 0x02U, 0x81U, 0x02U, 0xC0U});
+        check_accepted(descriptor, true);
+    }
 }
 
-void test_strict_hid_encoding_rules() {
+// How Usage ranges are counted, and the Local items the library ignores.
+void test_usage_ranges_and_local_items() {
+    ADBHID_CHECK(adb::hid::unit_is_valid(0U));
+    ADBHID_CHECK(adb::hid::unit_is_valid(0x11U));
+    ADBHID_CHECK(adb::hid::unit_is_valid(0x14U));
+    ADBHID_CHECK(adb::hid::unit_is_valid(0x0FU));
+    ADBHID_CHECK(!adb::hid::unit_is_valid(0x05U));
+    ADBHID_CHECK(!adb::hid::unit_is_valid(0x10000011U));
     {
         auto descriptor = application_preamble();
         append_globals(&descriptor, 1U, 1U);
@@ -611,38 +560,28 @@ void test_strict_hid_encoding_rules() {
         ADBHID_CHECK(requirements.maximum_usages == 65538U);
     }
     {
+        // A Usage Maximum of UINT32_MAX is counted like any other.
         auto descriptor = application_preamble();
         append_globals(&descriptor, 1U, 1U);
-        descriptor.insert(descriptor.end(),
-                          {0x1BU, 0x01U, 0x00U, 0x01U, 0x00U, 0x29U, 0x02U, 0x81U, 0x02U, 0xC0U});
+        descriptor.insert(descriptor.end(), {0x1BU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 0x2BU, 0xFFU, 0xFFU,
+                                             0xFFU, 0xFFU, 0x81U, 0x02U, 0xC0U});
         const adbhid_raw_report report = idless_report(1U);
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
-    }
-    for (const std::vector<std::uint8_t>& input :
-         {std::vector<std::uint8_t>{0x82U, 0x80U, 0x00U},
-          std::vector<std::uint8_t>{0x82U, 0x00U, 0x02U}}) {
-        auto descriptor = application_preamble();
-        append_globals(&descriptor, 1U, 1U);
-        descriptor.push_back(0x09U);
-        descriptor.push_back(0x01U);
-        descriptor.insert(descriptor.end(), input.begin(), input.end());
-        descriptor.push_back(0xC0U);
-        const adbhid_raw_report report = idless_report(1U);
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
+        adb::hid::DescriptorRequirements requirements{};
+        ADBHID_CHECK(adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U,
+                                            nullptr, &requirements)
+                         .result == ADBHID_OK);
+        ADBHID_CHECK(requirements.maximum_usages == 1U);
     }
     {
         auto descriptor = application_preamble();
         append_globals(&descriptor, 1U, 1U);
-        descriptor.insert(descriptor.end(), {0x09U, 0x01U, 0x81U, 0x02U, 0x75U, 0x08U, 0x95U, 0x01U,
-                                             0x09U, 0x02U, 0x82U, 0x00U, 0x01U, 0xC0U});
+        descriptor.insert(descriptor.end(),
+                          {0x15U, 0x00U, 0x25U, 0x01U, 0x09U, 0x01U, 0x81U, 0x02U, 0x75U, 0x08U,
+                           0x95U, 0x01U, 0x09U, 0x02U, 0x82U, 0x00U, 0x01U, 0xC0U});
         const adbhid_raw_report report = idless_report(2U);
         ADBHID_CHECK(
             adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
+            ADBHID_OK);
     }
     {
         auto descriptor = application_preamble();
@@ -652,83 +591,6 @@ void test_strict_hid_encoding_rules() {
         ADBHID_CHECK(
             adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
             ADBHID_OK);
-    }
-    for (const std::vector<std::uint8_t>& delimited :
-         {std::vector<std::uint8_t>{0xA9U, 0x02U, 0x09U, 0x01U, 0xA9U, 0x00U, 0x81U, 0x02U},
-          std::vector<std::uint8_t>{0xA9U, 0x01U, 0x09U, 0x01U, 0xA9U, 0x00U, 0x81U, 0x01U}}) {
-        auto descriptor = application_preamble();
-        append_globals(&descriptor, 1U, 1U);
-        descriptor.insert(descriptor.end(), delimited.begin(), delimited.end());
-        descriptor.push_back(0xC0U);
-        const adbhid_raw_report report = idless_report(1U);
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
-    }
-
-    ADBHID_CHECK(adb::hid::unit_is_valid(0U));
-    ADBHID_CHECK(adb::hid::unit_is_valid(0x11U));
-    ADBHID_CHECK(adb::hid::unit_is_valid(0x14U));
-    ADBHID_CHECK(adb::hid::unit_is_valid(0x0FU));
-    ADBHID_CHECK(!adb::hid::unit_is_valid(0x05U));
-    ADBHID_CHECK(!adb::hid::unit_is_valid(0x10000011U));
-    for (const std::vector<std::uint8_t>& unit :
-         {std::vector<std::uint8_t>{0x65U, 0x05U},
-          std::vector<std::uint8_t>{0x67U, 0x11U, 0x00U, 0x00U, 0x10U}}) {
-        auto descriptor = application_preamble();
-        descriptor.insert(descriptor.end(), unit.begin(), unit.end());
-        append_globals(&descriptor, 1U, 1U);
-        descriptor.insert(descriptor.end(), {0x09U, 0x01U, 0x81U, 0x02U, 0xC0U});
-        const adbhid_raw_report report = idless_report(1U);
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
-    }
-    {
-        auto descriptor = application_preamble();
-        append_globals(&descriptor, 1U, 1U);
-        descriptor.insert(descriptor.end(), {0x35U, 0x00U, 0x45U, 0x01U, 0x55U, 0x00U, 0x65U, 0x0FU,
-                                             0x09U, 0x01U, 0x81U, 0x02U, 0xC0U});
-        const adbhid_raw_report report = idless_report(1U);
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_OK);
-    }
-
-    const auto nested_collection = [](const std::vector<std::uint8_t>& collection) {
-        auto descriptor = application_preamble();
-        descriptor.insert(descriptor.end(), {0x09U, 0x01U});
-        descriptor.insert(descriptor.end(), collection.begin(), collection.end());
-        append_globals(&descriptor, 1U, 1U);
-        descriptor.insert(descriptor.end(), {0x09U, 0x01U, 0x81U, 0x02U, 0xC0U, 0xC0U});
-        return descriptor;
-    };
-    for (const std::vector<std::uint8_t>& collection :
-         {std::vector<std::uint8_t>{0xA1U, 0x07U},
-          std::vector<std::uint8_t>{0xA2U, 0x00U, 0x01U}}) {
-        const auto descriptor = nested_collection(collection);
-        const adbhid_raw_report report = idless_report(1U);
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
-    }
-    {
-        const auto descriptor = nested_collection({0xA1U, 0x80U});
-        const adbhid_raw_report report = idless_report(1U);
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_OK);
-    }
-    {
-        auto descriptor = application_preamble();
-        append_globals(&descriptor, 1U, 1U);
-        // HID 1.11 section 6.2.2.4 reserves Main tags other than Input,
-        // Output, Feature, Collection, and End Collection.
-        descriptor.insert(descriptor.end(), {0x09U, 0x01U, 0xD0U, 0x81U, 0x02U, 0xC0U});
-        const adbhid_raw_report report = idless_report(1U);
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
     }
     {
         auto descriptor = application_preamble();
@@ -742,23 +604,6 @@ void test_strict_hid_encoding_rules() {
         ADBHID_CHECK(
             adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
             ADBHID_OK);
-
-        // Local tag 6 is unassigned by HID 1.11 section 6.2.2.8.
-        descriptor.insert(descriptor.end() - 1, {0x69U, 0x00U});
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
-    }
-    {
-        auto descriptor = application_preamble();
-        append_globals(&descriptor, 1U, 1U);
-        // bType 3 is reserved by HID 1.11 section 6.2.2.2. The audited Linux
-        // parser ignores it, but the strict raw subset must not bless it.
-        descriptor.insert(descriptor.end(), {0x0DU, 0x00U, 0x09U, 0x01U, 0x81U, 0x02U, 0xC0U});
-        const adbhid_raw_report report = idless_report(1U);
-        ADBHID_CHECK(
-            adb::hid::validate_raw(descriptor.data(), descriptor.size(), &report, 1U).result ==
-            ADBHID_ERR_PARAM);
     }
 }
 
@@ -799,7 +644,17 @@ std::vector<Case> cases() {
         {open_application(), {0x85U, 0x01U}, eight_bits(), {0x85U, 0x02U}, eight_bits(), kEnd});
     return {
         {"valid", valid, {no_id(1U)}, ADBHID_OK, nullptr},
-        {"empty table", valid, {}, ADBHID_ERR_UNSET_FIELD, "raw.reports"},
+        {"empty table for a descriptor with Input", valid, {}, ADBHID_ERR_PARAM, "raw.reports"},
+        {"empty table, no Input report",
+         join({open_application(), {0x15U, 0x00U, 0x25U, 0x01U, 0x75U, 0x01U, 0x95U, 0x08U}, kEnd}),
+         {},
+         ADBHID_OK,
+         nullptr},
+        {"empty table, zero-bit Input",
+         join({open_application(), {0x75U, 0x01U, 0x09U, 0x01U, 0x81U, 0x02U}, kEnd}),
+         {},
+         ADBHID_OK,
+         nullptr},
         {"wrong length", valid, {no_id(2U)}, ADBHID_ERR_PARAM, "raw.reports"},
         {"table lists an ID the descriptor lacks",
          valid,
@@ -819,10 +674,15 @@ std::vector<Case> cases() {
                eight_bits(),
                kEnd}),
          {no_id(1U)},
-         ADBHID_ERR_PARAM,
-         "raw.usage_page"},
+         ADBHID_OK,
+         nullptr},
         {"report ID zero",
          join({open_application(), {0x85U, 0x00U}, eight_bits(), kEnd}),
+         {no_id(1U)},
+         ADBHID_ERR_PARAM,
+         "raw.report_id"},
+        {"report ID wider than 255",
+         join({open_application(), {0x86U, 0x00U, 0x01U}, eight_bits(), kEnd}),
          {no_id(1U)},
          ADBHID_ERR_PARAM,
          "raw.report_id"},
@@ -834,61 +694,57 @@ std::vector<Case> cases() {
         {"pop without push",
          join({open_application(), {0xB4U}, eight_bits(), kEnd}),
          {no_id(1U)},
-         ADBHID_ERR_PARAM,
-         "raw.global_stack"},
+         ADBHID_OK,
+         nullptr},
         {"push without pop",
          join({open_application(), {0xA4U}, eight_bits(), kEnd}),
          {no_id(1U)},
-         ADBHID_ERR_PARAM,
-         "raw.descriptor"},
+         ADBHID_OK,
+         nullptr},
         {"end collection first",
          join({kEnd, open_application(), eight_bits(), kEnd}),
          {no_id(1U)},
-         ADBHID_ERR_PARAM,
-         "raw.collection"},
+         ADBHID_OK,
+         nullptr},
         {"collection never closed",
          join({open_application(), eight_bits()}),
          {no_id(1U)},
-         ADBHID_ERR_PARAM,
-         "raw.descriptor"},
+         ADBHID_OK,
+         nullptr},
         {"top level is a Physical collection",
          join({{0x05U, 0x01U, 0x09U, 0x01U, 0xA1U, 0x00U}, eight_bits(), kEnd}),
          {no_id(1U)},
-         ADBHID_ERR_PARAM,
-         "raw.collection"},
-        {"no collection at all",
-         {0x05U, 0x01U, 0x09U, 0x06U},
-         {no_id(1U)},
-         ADBHID_ERR_PARAM,
-         "raw.collection"},
+         ADBHID_OK,
+         nullptr},
+        {"no collection at all", {0x05U, 0x01U, 0x09U, 0x06U}, {}, ADBHID_OK, nullptr},
         {"input outside a collection",
          join({eight_bits(), open_application(), kEnd}),
          {no_id(1U)},
-         ADBHID_ERR_PARAM,
-         "raw.input"},
+         ADBHID_OK,
+         nullptr},
         {"input without a report count",
          join({open_application(), {0x75U, 0x01U, 0x09U, 0x01U, 0x81U, 0x02U}, kEnd}),
          {no_id(1U)},
          ADBHID_ERR_PARAM,
-         "raw.input"},
+         "raw.reports"},
         {"report size over 32 bits",
          join({open_application(), {0x75U, 0x21U, 0x95U, 0x01U, 0x81U, 0x03U}, kEnd}),
          {no_id(5U)},
-         ADBHID_ERR_PARAM,
-         "raw.input"},
+         ADBHID_OK,
+         nullptr},
         {"one report in two top-level collections",
          join({open_application(), eight_bits(), kEnd, open_application(), eight_bits(), kEnd}),
          {no_id(2U)},
-         ADBHID_ERR_PARAM,
-         "raw.input"},
+         ADBHID_OK,
+         nullptr},
         {"buffered bytes off a byte boundary",
          join({open_application(),
                {0x75U, 0x01U, 0x95U, 0x01U, 0x81U, 0x03U, 0x75U, 0x08U, 0x95U, 0x01U, 0x09U, 0x01U,
                 0x82U, 0x02U, 0x01U},
                kEnd}),
          {no_id(2U)},
-         ADBHID_ERR_PARAM,
-         "raw.input"},
+         ADBHID_OK,
+         nullptr},
         {"short item cut off",
          join({open_application(), eight_bits(), kEnd, {0x05U}}),
          {no_id(1U)},
@@ -897,13 +753,18 @@ std::vector<Case> cases() {
         {"long item",
          join({open_application(), eight_bits(), kEnd, {0xFEU, 0x00U, 0x00U}}),
          {no_id(1U)},
-         ADBHID_ERR_UNSUPPORTED,
+         ADBHID_OK,
+         nullptr},
+        {"long item cut off",
+         join({open_application(), eight_bits(), kEnd, {0xFEU, 0x04U, 0x00U, 0x01U}}),
+         {no_id(1U)},
+         ADBHID_ERR_PARAM,
          "raw.descriptor"},
         {"reserved item type",
          join({open_application(), {0x0CU}, eight_bits(), kEnd}),
          {no_id(1U)},
-         ADBHID_ERR_PARAM,
-         "raw.item_type"},
+         ADBHID_OK,
+         nullptr},
     };
 }
 
@@ -957,8 +818,8 @@ void test_raw_validator() {
     test_target_neutral_raw_requirements();
     test_local_state_and_delimiters();
     test_raw_arithmetic_and_failure_paths();
-    test_required_control_items_and_collection_usage();
-    test_strict_hid_encoding_rules();
+    test_structure_the_target_decides();
+    test_usage_ranges_and_local_items();
 }
 
 void test_raw_descriptor() {

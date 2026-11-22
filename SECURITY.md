@@ -14,8 +14,9 @@ minor number.
   payloads to application logs, crash reports, fixtures, or public bug reports;
   reproduce issues with synthetic non-sensitive input instead.
 - **Untrusted descriptors.** Raw descriptors are untrusted input:
-  `adbhid_spec_create_raw` validates HID 1.11 short-item structure, target parser
-  bounds, and wire lengths, but makes no Android-support claim.
+  `adbhid_spec_create_raw` reads item boundaries and works out wire lengths with
+  checked arithmetic, but does not judge the descriptor: the phone's kernel does, when the
+  device is created. It makes no Android-support claim.
 - **Who can inject input.** Anyone who can talk to the adb server can make a phone
   type, tap and move a pointer: libadbhid adds no authentication of its own, and
   the phone's own protection is its "Allow USB debugging?" prompt, which authorizes a
