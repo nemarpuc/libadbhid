@@ -17,7 +17,7 @@ from typing import Callable, Optional, Sequence, cast
 
 from . import initial, native as n
 
-__all__ = ["Session", "Device", "Node", "Output"]
+__all__ = ["Session", "Device", "Node", "Output", "ControlRule"]
 
 # adb's own defaults: its server listens on 127.0.0.1:5037, and /data/local/tmp is where the shell
 # user may write and execute (docs/QUICKSTART.md).
@@ -27,6 +27,26 @@ AGENT_DIRECTORY = "/data/local/tmp"
 # Linux's BUS_USB: Android treats the input device as external. BUS_I2C (0x18) makes it built-in
 # (docs/PROTOCOL.md "Built-in or external").
 BUS_USB = 3
+
+
+@dataclass(frozen=True)
+class ControlRule:
+    """What the agent does with the phone's GET_REPORT or SET_REPORT that this rule matches.
+
+    ``direction`` is ``ADBHID_CONTROL_GET_REPORT`` or ``ADBHID_CONTROL_SET_REPORT``; ``action`` is
+    ``ADBHID_CONTROL_ANSWER`` (GET only, replies with ``data``), ``ADBHID_CONTROL_ACCEPT`` (SET
+    only), ``ADBHID_CONTROL_ASK`` (the program replies with ``Node.reply``, within ``timeout_ms``,
+    else ``when_late`` happens) or ``ADBHID_CONTROL_STALL``. ``report_type`` and ``report_id`` match
+    only when given. The first rule that matches decides; a request no rule matches is refused.
+    """
+
+    direction: int
+    action: int
+    report_type: Optional[int] = None
+    report_id: Optional[int] = None
+    data: bytes = b""
+    timeout_ms: int = 0
+    when_late: int = 0
 
 
 def _error(field: str, reason: str) -> n.Error:
@@ -149,14 +169,14 @@ class Device(_Owner):
     def node(self, kind: str, options=None, *, registration: Optional[int] = None,
              name: Optional[str] = None, bus: int = BUS_USB, vendor: int = 0, product: int = 0,
              version: int = 0, country: int = 0, phys: Optional[str] = None,
-             uniq: Optional[str] = None, features: Sequence[tuple[int, bytes]] = (),
+             uniq: Optional[str] = None, rules: Sequence[ControlRule] = (),
              settle: float = 0.0) -> "Node":
         """Open a Node of ``kind`` (a key of ``NODE_KINDS``).
 
         Nodes given the same ``registration`` number share one uhid device on the phone (each needs
         its own Report ID, and the same identity). Without one, the Node is a device of its own.
         ``name``, ``bus``, ``vendor``, ``product``, ``version``, ``country``, ``phys`` and ``uniq``
-        are what the phone's input system sees; ``features`` are (report id, bytes) answers to GET_REPORT.
+        are what the phone's input system sees; ``rules`` decide the phone's GET_REPORT and SET_REPORT.
         Android sees the device before this call returns, so ``settle`` is 0 unless you want a pause.
         """
         if registration is None:
@@ -165,7 +185,7 @@ class Device(_Owner):
         make, create, cls = NODE_KINDS[kind]
         options = options if options is not None else make()
         library = self.session.library
-        # The library copies the strings and answers during node_open; these only have to live until then.
+        # The library copies the strings and rules during node_open; these only have to live until then.
         keep: list = []
         identity = n.Identity(bus=bus, vendor=vendor, product=product, version=version, country=country)
         for field, text in (("name", name or f"libadbhid {kind}"), ("phys", phys), ("uniq", uniq)):
@@ -173,19 +193,26 @@ class Device(_Owner):
                 encoded = text.encode()
                 keep.append(encoded)
                 setattr(identity, field, encoded)
-        answers = (n.FeatureAnswer * max(len(features), 1))()
-        for i, (report_id, data) in enumerate(features):
-            buffer = (c.c_uint8 * len(data)).from_buffer_copy(data)
+        table = (n.ControlRule * max(len(rules), 1))()
+        for i, rule in enumerate(rules):
+            buffer = (c.c_uint8 * max(len(rule.data), 1)).from_buffer_copy(
+                rule.data.ljust(max(len(rule.data), 1), b"\0"))
             keep.append(buffer)
-            answers[i].report_id, answers[i].length = report_id, len(data)
-            answers[i].bytes = c.cast(buffer, c.POINTER(c.c_uint8))
+            table[i].direction, table[i].action = rule.direction, rule.action
+            if rule.report_type is not None:
+                table[i].match_report_type, table[i].report_type = 1, rule.report_type
+            if rule.report_id is not None:
+                table[i].match_report_id, table[i].report_id = 1, rule.report_id
+            table[i].timeout_ms, table[i].when_late = rule.timeout_ms, rule.when_late
+            if rule.data:
+                table[i].bytes, table[i].length = c.cast(buffer, c.POINTER(c.c_uint8)), len(rule.data)
         spec = n.SpecP()
         self.session._check(getattr(library, create)(c.byref(options), c.byref(spec)))
         try:
             raw = n.NodeP()
             placement = initial.node_placement(registration=registration, identity=identity,
-                                               feature_count=len(features),
-                                               features=c.cast(answers, c.POINTER(n.FeatureAnswer)))
+                                               rule_count=len(rules),
+                                               rules=c.cast(table, c.POINTER(n.ControlRule)))
             self.session._check(library.adbhid_node_open(self.raw, spec, c.byref(placement),
                                                          c.byref(self._timeouts()), c.byref(raw)))
         finally:
@@ -219,6 +246,7 @@ class Output:
     report_type: int
     report_id: int
     data: bytes
+    token: int = 0  # nonzero for a request an ASK rule holds: answer it with Node.reply
 
 
 class Node:
@@ -236,7 +264,8 @@ class Node:
         self._check(self._library.adbhid_node_submit_blocking(self.raw, timeout_ms))
 
     def poll_output(self, capacity: int = 4096) -> Optional[Output]:
-        """The oldest event the phone sent to this Node (LEDs, rumble, open, close), or None.
+        """The oldest event the phone sent to this Node (LEDs, rumble, open, close, a held GET_REPORT
+        or SET_REPORT, start, stop), or None.
 
         With ``Session`` (an internal event thread) events arrive by themselves.
         """
@@ -247,18 +276,27 @@ class Node:
         if result == n.ADBHID_ERR_TIMEOUT:
             return None
         self._check(result)
-        return Output(event.kind, event.report_type, event.report_id, bytes(buffer[:event.length]))
+        return Output(event.kind, event.report_type, event.report_id, bytes(buffer[:event.length]),
+                      event.token)
 
-    def set_feature_answer(self, report_id: int, data: bytes = b"",
-                           timeout_ms: int = n.ADBHID_CONTROL_TIMEOUT_MS) -> None:
-        """What the phone's GET_REPORT of one Feature report is answered with.
+    def set_rule_data(self, rule_index: int, data: bytes = b"",
+                      timeout_ms: int = n.ADBHID_CONTROL_TIMEOUT_MS) -> None:
+        """Change the bytes of ANSWER rule number ``rule_index`` (the order of ``rules``).
 
-        ``data`` starts with the Report ID when the descriptor has them. It replaces an earlier
-        answer for the same ``report_id`` and may be given at any time while the Node is open.
+        ``data`` starts with the Report ID when the descriptor has them; it may be given at any
+        time while the Node is open.
         """
         buffer = (c.c_uint8 * max(len(data), 1)).from_buffer_copy(data.ljust(max(len(data), 1), b"\0"))
-        self._check(self._library.adbhid_node_set_feature_answer(
-            self.raw, report_id, buffer, len(data), timeout_ms))
+        self._check(self._library.adbhid_node_set_rule_data(
+            self.raw, rule_index, buffer, len(data), timeout_ms))
+
+    def reply(self, token: int, action: int, data: bytes = b"",
+              timeout_ms: int = n.ADBHID_SEND_TIMEOUT_MS) -> None:
+        """Answer the request an ASK rule holds (``Output.token``): ``ADBHID_REPLY_ANSWER`` with the
+        report for a GET_REPORT (no bytes accepts a SET_REPORT), ``ADBHID_REPLY_STALL`` or
+        ``ADBHID_REPLY_DROP``."""
+        buffer = (c.c_uint8 * max(len(data), 1)).from_buffer_copy(data.ljust(max(len(data), 1), b"\0"))
+        self._check(self._library.adbhid_node_reply(self.raw, token, action, buffer, len(data), timeout_ms))
 
     def battery(self, strength: int) -> None:
         self._check(self._library.adbhid_battery_update(self.raw, strength))

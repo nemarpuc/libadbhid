@@ -26,7 +26,7 @@ import struct
 import sys
 import threading
 
-FRAME_HELLO, FRAME_CREATE, FRAME_FEATURE, FRAME_INPUT, FRAME_DESTROY, FRAME_STATUS = 1, 2, 3, 4, 5, 6
+FRAME_HELLO, FRAME_CREATE, FRAME_RULE, FRAME_INPUT, FRAME_DESTROY, FRAME_STATUS = 1, 2, 3, 4, 5, 6
 CREATE_FIXED = 20 + 128 + 64 + 64 + 2
 lock = threading.Lock()
 pushed = {}
@@ -73,7 +73,7 @@ def cstring(data):
 
 def run_agent(conn):
     emit("AGENT start")
-    conn.sendall(shell_packet(1, frame(FRAME_HELLO, 0, struct.pack("<BBBBII", 1, 36, 64, 0, 2000, 0))))
+    conn.sendall(shell_packet(1, frame(FRAME_HELLO, 0, struct.pack("<BBBBII", 2, 36, 64, 0, 2000, 0))))
     stream = b""
     try:
         while True:
@@ -98,8 +98,8 @@ def run_agent(conn):
                     count = struct.unpack_from("<H", payload, CREATE_FIXED - 2)[0]
                     emit(f"CREATE {node} {bus} {name.replace(' ', '_')} {payload[CREATE_FIXED:CREATE_FIXED + count].hex()}")
                     conn.sendall(shell_packet(1, status(FRAME_CREATE, node)))
-                elif kind == FRAME_FEATURE:
-                    conn.sendall(shell_packet(1, status(FRAME_FEATURE, node)))
+                elif kind == FRAME_RULE:
+                    conn.sendall(shell_packet(1, status(FRAME_RULE, node)))
                 elif kind == FRAME_INPUT:
                     emit(f"INPUT {node} {payload.hex()}")
                 elif kind == FRAME_DESTROY:

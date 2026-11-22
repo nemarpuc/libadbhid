@@ -21,7 +21,7 @@ and [TARGET_MATRIX.md](TARGET_MATRIX.md).
 2. **`sim` (`tests/sim/`, CTest `adbhid.sim`).** Drives the whole public C ABI and `src/transport/` against
    the fake adb server in `tests/fake_adbd/`, which answers the smart-socket services, `shell,v2:` and
    `sync:` and plays the agent. It checks discovery, opening (agent push, `HELLO`, version and uhid errors),
-   registrations (`FEATURE` and `CREATE` frames, replacement order, rollback), report frames, output events and
+   registrations (`RULE` and `CREATE` frames, replacement order, rollback), report frames, output events and
    their queue limit, the sticky loss of a device, and close.
 3. **`agent` (`tests/agent/`, CTest `adbhid.agent`).** The real `agent/main.c`, compiled for the host
    (`adbhid_agent_host`), against a Python stand-in for `/dev/uhid`: frame decoding, `UHID_CREATE2` and
@@ -45,7 +45,7 @@ The `hw` layer has no per-feature column: what ran on a phone is recorded only i
 | Validated raw descriptor | `test_raw_validator.cpp` (`raw_descriptor`), `test_profiles_raw.cpp`, `raw-validated.hex`, `fuzz_descriptor.cpp` | `test_adb.cpp` |
 | Discovery (`host:devices-l`) and states (`unauthorized`, `offline`) | — | `test_adb.cpp` |
 | Device open: transport selection, abilist, agent push (`sync:`), `HELLO` checks | — | `test_adb.cpp`; the agent's side in `adbhid.agent` |
-| Registration: `FEATURE`, `CREATE`, `DESTROY`, replacement and rollback | `test_hid_layer.cpp` (`hid_layer`) | `test_adb.cpp` |
+| Registration: `RULE`, `CREATE`, `DESTROY`, replacement and rollback | `test_hid_layer.cpp` (`hid_layer`) | `test_adb.cpp` |
 | Report submission, refusal and half-written packets | — | `test_adb.cpp` |
 | Output events and `GET_REPORT` | — | `test_adb.cpp`, `adbhid.agent` |
 | Event modes, teardown and the graveyard | — | `test_adb.cpp` |

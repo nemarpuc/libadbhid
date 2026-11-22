@@ -65,18 +65,19 @@ Host and agent exchange frames inside the shell stream. `proto/adbhid_frames.h` 
 compiled into both sides, so the layouts below cannot differ between them. Every
 multi-byte value is little-endian. A frame is `length u16 | type u8 | node u8 | payload`;
 `length` counts the type, node and payload bytes. The limit is 8192 bytes; a report,
-descriptor or feature answer is at most 4096 bytes.
+descriptor, or the bytes of a rule or a reply is at most 4096 bytes.
 
 | Type | Direction | Payload | Answer |
 |---|---|---|---|
 | `HELLO` (1) | agent to host, first frame | version u8, sdk u8, max nodes u8, reserved u8, uid u32, uhid errno u32 | none |
 | `CREATE` (2) | host to agent | bus u16, reserved u16, vendor u32, product u32, version u32, country u32, name[128], phys[64], uniq[64], descriptor length u16, descriptor | `STATUS` |
-| `FEATURE` (3) | host to agent, before or after `CREATE` (a later frame replaces the answer for that report id) | report id u8, reserved u8, length u16, bytes | `STATUS` |
+| `RULE` (3) | host to agent, before or after `CREATE` (puts one control rule at an index of the agent's table, at most the number of rules held, so a rule is appended or replaced) | index u8, direction u8 (0 GET, 1 SET), report type u8 (0 Feature, 1 Output, 2 Input, 255 any), match report id u8, report id u8, action u8 (1 ANSWER, 2 ACCEPT, 3 ASK, 4 STALL), when late u8 (1 STALL, 2 DROP), reserved u8, timeout ms u16, length u16, bytes | `STATUS` |
 | `INPUT` (4) | host to agent | the report, the Report ID first when the descriptor has them | none |
 | `DESTROY` (5) | host to agent | none | `STATUS` |
 | `STATUS` (6) | agent to host | request type u8, reserved u8 + u16, errno u32 | |
-| `OUTPUT` (7) | agent to host | kind u8, report type u8, report id u8, reserved u8, bytes | |
+| `OUTPUT` (7) | agent to host | kind u8 (0 Output report, 1 SET_REPORT, 2 open, 3 close, 4 GET_REPORT, 5 start, 6 stop), report type u8, report id u8, token u8, bytes | |
 | `ERROR` (8) | agent to host | request type u8, reserved u8 + u16, errno u32 | |
+| `REPLY` (9) | host to agent, the answer to a held request | token u8, action u8 (1 ANSWER, 2 STALL, 3 DROP), length u16, bytes | none |
 
 `node` is the agent's index for one uhid device (1 to 64); the library chooses it. The agent
 opens `/dev/uhid` once for each node, so one device's reports never wait behind another's.
@@ -101,9 +102,10 @@ The agent uses these events:
 | `CREATE` | `UHID_CREATE2` | name, phys, uniq, bus, vendor, product, version, country and the report descriptor |
 | `INPUT` | `UHID_INPUT2` | the report, up to 4096 bytes (`UHID_DATA_MAX`) |
 | `DESTROY` | `UHID_DESTROY` | removes the device |
-| `OUTPUT` | `UHID_OUTPUT`, `UHID_SET_REPORT`, `UHID_OPEN`, `UHID_CLOSE` | what the system sends to the device |
-| | `UHID_GET_REPORT` | answered by the agent from the `FEATURE` answers, with `UHID_GET_REPORT_REPLY` |
-| | `UHID_START`, `UHID_STOP` | read and ignored |
+| `OUTPUT` | `UHID_OUTPUT`, `UHID_OPEN`, `UHID_CLOSE` | what the system sends to the device |
+| | `UHID_GET_REPORT` | decided by the first matching `RULE`: answered with `UHID_GET_REPORT_REPLY` from its bytes, or held until a `REPLY` or the rule's timeout, or refused |
+| | `UHID_SET_REPORT` | the same, with `UHID_SET_REPORT_REPLY`; the data is passed on in an `OUTPUT` frame when a rule accepts or asks |
+| `OUTPUT` | `UHID_START`, `UHID_STOP` | the kernel bound or unbound a driver (start carries the device flags) |
 
 Unlike AOA's `ACCESSORY_REGISTER_HID` (see libaoahid), the device exists as soon as the
 agent's `UHID_CREATE2` returns, and its name, bus and ids are the caller's. The kernel's HID
@@ -194,7 +196,7 @@ A descriptor with several Report IDs in one device is also possible with `adbhid
 | --- | --- | --- |
 | Find devices | `adbhid_discover` | `host:devices-l` |
 | Open the device | `adbhid_device_open` | `host:transport:`, `shell,v2:getprop ro.product.cpu.abilist`, `sync:` (`STAT`, `SEND`, `DATA`, `DONE`) unless the file is there, `shell,v2:<agent>` and the `HELLO` frame |
-| Create a uhid device | `adbhid_node_open`, `adbhid_device_batch_end`, `adbhid_device_commit` | For each registration that changes: `DESTROY` for the device it had, then `FEATURE` frames and `CREATE` with the joined descriptor under a new node |
+| Create a uhid device | `adbhid_node_open`, `adbhid_device_batch_end`, `adbhid_device_commit` | For each registration that changes: `DESTROY` for the device it had, then `RULE` frames and `CREATE` with the joined descriptor under a new node |
 | Send input | `adbhid_node_submit`, `adbhid_node_submit_blocking`, `adbhid_raw_submit` | `INPUT` |
 | Receive output | `adbhid_node_poll_output`, `adbhid_context_poll` | `OUTPUT` frames, queued per Node |
 | Remove | `adbhid_node_close`, `adbhid_device_close`, context destroy | Neutral reports as needed, then `DESTROY`; closing the connection ends the agent |

@@ -20,7 +20,16 @@ import unittest
 
 AGENT = ""
 
-HELLO, CREATE, FEATURE, INPUT, DESTROY, STATUS, OUTPUT, ERROR = 1, 2, 3, 4, 5, 6, 7, 8
+HELLO, CREATE, RULE, INPUT, DESTROY, STATUS, OUTPUT, ERROR, REPLY = 1, 2, 3, 4, 5, 6, 7, 8, 9
+
+# Rule fields (proto/adbhid_frames.h)
+GET, SET = 0, 1
+ANY_TYPE = 255
+ANSWER, ACCEPT, ASK, STALL = 1, 2, 3, 4
+LATE_STALL, LATE_DROP = 1, 2
+REPLY_ANSWER, REPLY_STALL, REPLY_DROP = 1, 2, 3
+OUT_REPORT, OUT_SET_REPORT, OUT_OPEN, OUT_CLOSE, OUT_GET_REPORT, OUT_START, OUT_STOP = range(7)
+FEATURE_TYPE, OUTPUT_TYPE = 0, 1
 
 # <linux/uhid.h>
 UHID_DESTROY, UHID_START, UHID_STOP, UHID_OPEN, UHID_CLOSE = 1, 2, 3, 4, 5
@@ -32,6 +41,13 @@ KEYBOARD = bytes.fromhex("05010906a1010507" "19e029e7150025017501950881029501750
 
 def frame(kind, node, payload=b""):
     return struct.pack("<HBB", len(payload) + 2, kind, node) + payload
+
+
+def rule_payload(index, direction, report_type=ANY_TYPE, report_id=None, action=STALL,
+                 timeout_ms=0, when_late=0, data=b""):
+    return (struct.pack("<BBBBBBBBHH", index, direction, report_type, 0 if report_id is None else 1,
+                        0 if report_id is None else report_id, action, when_late, 0, timeout_ms,
+                        len(data)) + data)
 
 
 def create_payload(name=b"test", bus=0x06, vendor=0x1234, product=0x5678, descriptor=KEYBOARD):
@@ -134,7 +150,7 @@ class AgentTest(unittest.TestCase):
         kind, node, body = self.hello
         self.assertEqual((kind, node), (HELLO, 0))
         version, sdk, max_nodes, _, uid, uhid_errno = struct.unpack("<BBBBII", body)
-        self.assertEqual((version, max_nodes, uhid_errno), (1, 64, 0))
+        self.assertEqual((version, max_nodes, uhid_errno), (2, 64, 0))
         self.assertEqual(uid, os.getuid())
 
     def test_create_event_and_input(self):
@@ -221,57 +237,194 @@ class AgentTest(unittest.TestCase):
         kind, node, body = self.out.frame()
         self.assertEqual((kind, node, body[0]), (OUTPUT, 4, 2))
 
-    def test_get_report_uses_declared_feature(self):
-        self.send(frame(FEATURE, 6, struct.pack("<BBH", 7, 0, 3) + bytes([7, 0xAA, 0xBB])))
+    def put_rule(self, node, *args, **kw):
+        self.send(frame(RULE, node, rule_payload(*args, **kw)))
         _, _, body = self.out.frame()
-        self.assertEqual(struct.unpack("<BBHI", body)[3], 0)
-        self.create(node=6)
-        device = self.uhid.connection(1)
-        device.recv(8192)
-        request = struct.pack("<IIBB", UHID_GET_REPORT, 77, 7, 3)  # id, rnum, rtype
-        device.send(request)
-        reply = device.recv(8192)
-        kind, rid, err, size = struct.unpack_from("<IIHH", reply)
-        self.assertEqual((kind, rid, err, size), (UHID_GET_REPORT_REPLY, 77, 0, 3))
-        self.assertEqual(reply[12:15], bytes([7, 0xAA, 0xBB]))
+        return struct.unpack("<BBHI", body)[3]
 
-    def test_feature_answer_can_be_replaced_after_create(self):
-        self.create(node=6)
+    def open_device(self, node=6):
+        self.create(node=node)
         device = self.uhid.connection(1)
         device.recv(8192)
-        self.send(frame(FEATURE, 6, struct.pack("<BBH", 7, 0, 2) + bytes([7, 0x11])))
-        _, _, body = self.out.frame()
-        self.assertEqual(struct.unpack("<BBHI", body)[3], 0)
-        self.send(frame(FEATURE, 6, struct.pack("<BBH", 7, 0, 3) + bytes([7, 0x22, 0x33])))
-        _, _, body = self.out.frame()
-        self.assertEqual(struct.unpack("<BBHI", body)[3], 0)
-        device.send(struct.pack("<IIBB", UHID_GET_REPORT, 3, 7, 3))
-        reply = device.recv(8192)
-        kind, rid, err, size = struct.unpack_from("<IIHH", reply)
-        self.assertEqual((kind, rid, err, size), (UHID_GET_REPORT_REPLY, 3, 0, 3))
-        self.assertEqual(reply[12:15], bytes([7, 0x22, 0x33]))
+        return device
 
-    def test_get_report_without_answer_is_an_error(self):
-        self.create(node=6)
-        device = self.uhid.connection(1)
-        device.recv(8192)
-        device.send(struct.pack("<IIBB", UHID_GET_REPORT, 5, 9, 3))
+    def get_report(self, device, request_id, number, report_type=FEATURE_TYPE):
+        device.send(struct.pack("<IIBB", UHID_GET_REPORT, request_id, number, report_type))
+
+    def set_report(self, device, request_id, number, data, report_type=FEATURE_TYPE):
+        device.send(struct.pack("<IIBBH", UHID_SET_REPORT, request_id, number, report_type,
+                                len(data)) + data)
+
+    def get_reply(self, device):
         reply = device.recv(8192)
         kind, rid, err, size = struct.unpack_from("<IIHH", reply)
-        self.assertEqual((kind, rid, size), (UHID_GET_REPORT_REPLY, 5, 0))
+        self.assertEqual(kind, UHID_GET_REPORT_REPLY)
+        return rid, err, reply[12:12 + size]
+
+    def set_reply(self, device):
+        kind, rid, err = struct.unpack_from("<IIH", device.recv(8192))
+        self.assertEqual(kind, UHID_SET_REPORT_REPLY)
+        return rid, err
+
+    def assert_silent(self, device, seconds=0.3):
+        device.settimeout(seconds)
+        try:
+            with self.assertRaises(socket.timeout):
+                device.recv(8192)
+        finally:
+            device.settimeout(None)
+
+    def test_answer_rule_replies_with_its_bytes(self):
+        self.assertEqual(self.put_rule(6, 0, GET, FEATURE_TYPE, 7, ANSWER, data=bytes([7, 0xAA, 0xBB])), 0)
+        device = self.open_device()
+        self.get_report(device, 77, 7)
+        self.assertEqual(self.get_reply(device), (77, 0, bytes([7, 0xAA, 0xBB])))
+
+    def test_rule_can_be_replaced_after_create(self):
+        device = self.open_device()
+        self.assertEqual(self.put_rule(6, 0, GET, FEATURE_TYPE, 7, ANSWER, data=bytes([7, 0x11])), 0)
+        self.assertEqual(self.put_rule(6, 0, GET, FEATURE_TYPE, 7, ANSWER, data=bytes([7, 0x22, 0x33])), 0)
+        self.get_report(device, 3, 7)
+        self.assertEqual(self.get_reply(device), (3, 0, bytes([7, 0x22, 0x33])))
+
+    def test_rule_index_must_follow_the_table(self):
+        self.assertEqual(self.put_rule(6, 1, GET), 22)  # EINVAL: the table is empty
+        for i in range(16):
+            self.assertEqual(self.put_rule(6, i, GET, FEATURE_TYPE, i, ANSWER, data=b"x"), 0)
+        self.assertEqual(self.put_rule(6, 16, GET), 28)  # ENOSPC: 16 rules held
+
+    def test_truncated_rule_is_refused(self):
+        self.send(frame(RULE, 6, rule_payload(0, GET, data=b"abc")[:-1]))
+        _, _, body = self.out.frame()
+        self.assertEqual(struct.unpack("<BBHI", body)[3], 71)  # EPROTO
+
+    def test_get_report_without_a_rule_is_an_error(self):
+        device = self.open_device()
+        self.get_report(device, 5, 9)
+        rid, err, data = self.get_reply(device)
+        self.assertEqual((rid, data), (5, b""))
         self.assertNotEqual(err, 0)
 
-    def test_set_report_is_acknowledged_and_forwarded(self):
-        self.create(node=8)
-        device = self.uhid.connection(1)
-        device.recv(8192)
-        device.send(struct.pack("<IIBBH", UHID_SET_REPORT, 11, 4, 3, 2) + bytes([4, 0x55]))
-        reply = device.recv(8192)
-        kind, rid, err = struct.unpack_from("<IIH", reply)
-        self.assertEqual((kind, rid, err), (UHID_SET_REPORT_REPLY, 11, 0))
+    def test_stall_rule_is_an_error(self):
+        self.put_rule(6, 0, GET, FEATURE_TYPE, 4, STALL)
+        self.put_rule(6, 1, GET, FEATURE_TYPE, 4, ANSWER, data=b"never")
+        device = self.open_device()
+        self.get_report(device, 6, 4)
+        self.assertNotEqual(self.get_reply(device)[1], 0)  # the first rule that matches decides
+
+    def test_rules_match_type_and_report_id(self):
+        self.put_rule(6, 0, GET, OUTPUT_TYPE, None, ANSWER, data=b"out")
+        self.put_rule(6, 1, GET, ANY_TYPE, 2, ANSWER, data=b"two")
+        self.put_rule(6, 2, GET, ANY_TYPE, None, ANSWER, data=b"rest")
+        device = self.open_device()
+        self.get_report(device, 1, 2, OUTPUT_TYPE)
+        self.assertEqual(self.get_reply(device)[2], b"out")
+        self.get_report(device, 2, 2, FEATURE_TYPE)
+        self.assertEqual(self.get_reply(device)[2], b"two")
+        self.get_report(device, 3, 9, FEATURE_TYPE)
+        self.assertEqual(self.get_reply(device)[2], b"rest")
+
+    def test_set_report_without_a_rule_is_refused_and_not_forwarded(self):
+        device = self.open_device(8)
+        self.set_report(device, 11, 4, bytes([4, 0x55]))
+        rid, err = self.set_reply(device)
+        self.assertEqual(rid, 11)
+        self.assertNotEqual(err, 0)
+        self.send(frame(INPUT, 8, bytes([1] * 8)))
+        self.assertEqual(struct.unpack_from("<I", device.recv(8192))[0], UHID_INPUT2)  # nothing came before
+
+    def test_accept_rule_acknowledges_and_forwards(self):
+        self.put_rule(8, 0, SET, FEATURE_TYPE, 4, ACCEPT)
+        device = self.open_device(8)
+        self.set_report(device, 11, 4, bytes([4, 0x55]))
+        self.assertEqual(self.set_reply(device), (11, 0))
         kind, node, body = self.out.frame()
-        self.assertEqual((kind, node, body[0], body[1], body[2]), (OUTPUT, 8, 1, 3, 4))
+        self.assertEqual((kind, node, body[0], body[1], body[2], body[3]), (OUTPUT, 8, OUT_SET_REPORT, FEATURE_TYPE, 4, 0))
         self.assertEqual(body[4:], bytes([4, 0x55]))
+
+    def test_ask_get_report_waits_for_the_reply(self):
+        self.put_rule(6, 0, GET, FEATURE_TYPE, 7, ASK, timeout_ms=2000, when_late=LATE_STALL)
+        device = self.open_device()
+        self.get_report(device, 21, 7)
+        kind, node, body = self.out.frame()
+        self.assertEqual((kind, node, body[0], body[1], body[2]), (OUTPUT, 6, OUT_GET_REPORT, FEATURE_TYPE, 7))
+        token = body[3]
+        self.assertNotEqual(token, 0)
+        self.assertEqual(body[4:], b"")
+        self.assert_silent(device)  # the kernel is waiting
+        self.send(frame(REPLY, 6, struct.pack("<BBH", token, REPLY_ANSWER, 3) + bytes([7, 1, 2])))
+        self.assertEqual(self.get_reply(device), (21, 0, bytes([7, 1, 2])))
+
+    def test_ask_set_report_carries_the_data_and_a_token(self):
+        self.put_rule(6, 0, SET, ANY_TYPE, None, ASK, timeout_ms=2000, when_late=LATE_STALL)
+        device = self.open_device()
+        self.set_report(device, 31, 2, bytes([2, 0x09]))
+        kind, node, body = self.out.frame()
+        self.assertEqual((kind, node, body[0], body[2]), (OUTPUT, 6, OUT_SET_REPORT, 2))
+        token = body[3]
+        self.assertNotEqual(token, 0)
+        self.assertEqual(body[4:], bytes([2, 0x09]))
+        self.assert_silent(device)
+        self.send(frame(REPLY, 6, struct.pack("<BBH", token, REPLY_ANSWER, 0)))
+        self.assertEqual(self.set_reply(device), (31, 0))
+
+    def test_reply_stall_and_drop(self):
+        self.put_rule(6, 0, GET, ANY_TYPE, None, ASK, timeout_ms=2000, when_late=LATE_STALL)
+        device = self.open_device()
+        self.get_report(device, 1, 1)
+        token = self.out.frame()[2][3]
+        self.send(frame(REPLY, 6, struct.pack("<BBH", token, REPLY_STALL, 0)))
+        rid, err, _ = self.get_reply(device)
+        self.assertEqual(rid, 1)
+        self.assertNotEqual(err, 0)
+        self.get_report(device, 2, 1)
+        token = self.out.frame()[2][3]
+        self.send(frame(REPLY, 6, struct.pack("<BBH", token, REPLY_DROP, 0)))
+        self.assert_silent(device)  # nothing is sent: the kernel gives up by itself
+
+    def test_ask_stalls_when_late(self):
+        self.put_rule(6, 0, GET, ANY_TYPE, None, ASK, timeout_ms=50, when_late=LATE_STALL)
+        device = self.open_device()
+        self.get_report(device, 8, 1)
+        token = self.out.frame()[2][3]
+        rid, err, _ = self.get_reply(device)  # the agent's own answer, with no help from the host
+        self.assertEqual(rid, 8)
+        self.assertNotEqual(err, 0)
+        # A reply that comes later is ignored, and the agent still works.
+        self.send(frame(REPLY, 6, struct.pack("<BBH", token, REPLY_ANSWER, 1) + b"x"))
+        self.send(frame(INPUT, 6, bytes([1] * 8)))
+        self.assertEqual(struct.unpack_from("<I", device.recv(8192))[0], UHID_INPUT2)
+
+    def test_ask_drops_when_late_if_the_rule_says_so(self):
+        self.put_rule(6, 0, GET, ANY_TYPE, None, ASK, timeout_ms=50, when_late=LATE_DROP)
+        device = self.open_device()
+        self.get_report(device, 8, 1)
+        self.out.frame()
+        self.assert_silent(device, 0.4)
+
+    def test_tokens_are_unique_among_held_requests(self):
+        self.put_rule(6, 0, GET, ANY_TYPE, None, ASK, timeout_ms=3000, when_late=LATE_STALL)
+        device = self.open_device()
+        tokens = set()
+        for i in range(16):
+            self.get_report(device, 100 + i, 1)
+            tokens.add(self.out.frame()[2][3])
+        self.assertEqual(len(tokens), 16)
+        self.assertNotIn(0, tokens)
+        # The 17th cannot be held and is refused at once.
+        self.get_report(device, 200, 1)
+        rid, err, _ = self.get_reply(device)
+        self.assertEqual(rid, 200)
+        self.assertNotEqual(err, 0)
+
+    def test_start_and_stop_are_forwarded(self):
+        device = self.open_device()
+        device.send(struct.pack("<IQ", UHID_START, 0x05))
+        kind, node, body = self.out.frame()
+        self.assertEqual((kind, node, body[0], body[1]), (OUTPUT, 6, OUT_START, 5))
+        device.send(struct.pack("<I", UHID_STOP))
+        kind, node, body = self.out.frame()
+        self.assertEqual((kind, node, body[0]), (OUTPUT, 6, OUT_STOP))
 
     def test_malformed_frame_ends_the_agent(self):
         self.send(struct.pack("<HBB", 1, INPUT, 0))  # the length cannot hold type and node

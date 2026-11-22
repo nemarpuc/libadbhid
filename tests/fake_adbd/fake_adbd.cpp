@@ -131,7 +131,8 @@ struct Server::Impl {
     std::vector<Created> created;
     std::vector<std::uint8_t> destroyed;
     std::vector<Input> inputs;
-    std::vector<Feature> features;
+    std::vector<Rule> rules;
+    std::vector<Reply> replies;
     std::size_t transport_requests{0U};
     std::vector<std::string> shell_commands;
     socket_t agent_socket{kBadSocket};
@@ -331,23 +332,46 @@ void Server::Impl::run_agent(socket_t s, const PhoneConfig& phone) {
                 status_payload[0] = ADBHID_FRAME_CREATE;
                 adbhid_put_u32(status_payload.data() + 4, phone.create_errno);
                 alive = alive && agent_send(s, frame(ADBHID_FRAME_STATUS, node, status_payload));
-            } else if (type == ADBHID_FRAME_FEATURE &&
-                       payload.size() >= ADBHID_FEATURE_FIXED_BYTES) {
-                Feature item;
+            } else if (type == ADBHID_FRAME_RULE && payload.size() >= ADBHID_RULE_FIXED_BYTES) {
+                Rule item;
                 item.node = node;
-                item.report_id = payload[0];
-                const std::size_t length = adbhid_get_u16(payload.data() + 2);
-                if (payload.size() >= 4U + length) {
-                    item.bytes.assign(payload.begin() + 4,
-                                      payload.begin() + static_cast<std::ptrdiff_t>(4U + length));
+                item.index = payload[0];
+                item.direction = payload[1];
+                item.report_type = payload[2];
+                item.match_report_id = payload[3];
+                item.report_id = payload[4];
+                item.action = payload[5];
+                item.when_late = payload[6];
+                item.timeout_ms = adbhid_get_u16(payload.data() + 8);
+                const std::size_t length = adbhid_get_u16(payload.data() + 10);
+                if (payload.size() >= ADBHID_RULE_FIXED_BYTES + length) {
+                    item.bytes.assign(payload.begin() + ADBHID_RULE_FIXED_BYTES,
+                                      payload.begin() + static_cast<std::ptrdiff_t>(
+                                                            ADBHID_RULE_FIXED_BYTES + length));
                 }
                 {
                     const std::lock_guard<std::mutex> lock(mutex);
-                    features.push_back(std::move(item));
+                    rules.push_back(std::move(item));
                 }
                 std::vector<std::uint8_t> status_payload(ADBHID_STATUS_BYTES, 0U);
-                status_payload[0] = ADBHID_FRAME_FEATURE;
+                status_payload[0] = ADBHID_FRAME_RULE;
                 alive = alive && agent_send(s, frame(ADBHID_FRAME_STATUS, node, status_payload));
+            } else if (type == ADBHID_FRAME_REPLY && payload.size() >= ADBHID_REPLY_FIXED_BYTES) {
+                Reply item;
+                item.node = node;
+                item.token = payload[0];
+                item.action = payload[1];
+                const std::size_t length = adbhid_get_u16(payload.data() + 2);
+                if (payload.size() >= ADBHID_REPLY_FIXED_BYTES + length) {
+                    item.bytes.assign(payload.begin() + ADBHID_REPLY_FIXED_BYTES,
+                                      payload.begin() + static_cast<std::ptrdiff_t>(
+                                                            ADBHID_REPLY_FIXED_BYTES + length));
+                }
+                {
+                    const std::lock_guard<std::mutex> lock(mutex);
+                    replies.push_back(std::move(item));
+                }
+                condition.notify_all();
             } else if (type == ADBHID_FRAME_INPUT) {
                 {
                     const std::lock_guard<std::mutex> lock(mutex);
@@ -608,7 +632,8 @@ FAKE_GETTER(bool, agent_running, impl_->agent_socket != kBadSocket)
 FAKE_GETTER(std::vector<Created>, created, impl_->created)
 FAKE_GETTER(std::vector<std::uint8_t>, destroyed, impl_->destroyed)
 FAKE_GETTER(std::vector<Input>, inputs, impl_->inputs)
-FAKE_GETTER(std::vector<Feature>, features, impl_->features)
+FAKE_GETTER(std::vector<Rule>, rules, impl_->rules)
+FAKE_GETTER(std::vector<Reply>, replies, impl_->replies)
 FAKE_GETTER(std::size_t, transport_requests, impl_->transport_requests)
 FAKE_GETTER(std::vector<std::string>, shell_commands, impl_->shell_commands)
 #undef FAKE_GETTER
@@ -625,7 +650,8 @@ std::uint32_t Server::pushed_mode(std::size_t index) const {
 }
 
 bool Server::push_output(std::uint8_t node, std::uint8_t kind, std::uint8_t report_type,
-                         std::uint8_t report_id, const std::vector<std::uint8_t>& bytes) {
+                         std::uint8_t report_id, const std::vector<std::uint8_t>& bytes,
+                         std::uint8_t token) {
     socket_t s;
     {
         const std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -634,7 +660,7 @@ bool Server::push_output(std::uint8_t node, std::uint8_t kind, std::uint8_t repo
     if (s == kBadSocket) {
         return false;
     }
-    std::vector<std::uint8_t> payload{kind, report_type, report_id, 0U};
+    std::vector<std::uint8_t> payload{kind, report_type, report_id, token};
     payload.resize(payload.size() + bytes.size());
     std::copy(bytes.begin(), bytes.end(),
               payload.end() - static_cast<std::ptrdiff_t>(bytes.size()));
@@ -687,6 +713,7 @@ void Server::drop_agent() {
     }
 FAKE_WAIT(wait_inputs, impl_->inputs.size())
 FAKE_WAIT(wait_created, impl_->created.size())
+FAKE_WAIT(wait_replies, impl_->replies.size())
 FAKE_WAIT(wait_agent_exit, impl_->agent_exits)
 #undef FAKE_WAIT
 

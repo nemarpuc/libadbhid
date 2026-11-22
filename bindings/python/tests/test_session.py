@@ -69,11 +69,20 @@ def main() -> int:
             mouse.button(1, True)
             mouse.submit_blocking()
             assert keyboard.poll_output() is None
-            # An answer can be given after the Node is open; bad arguments are the library's errors.
-            keyboard.set_feature_answer(5, bytes([5, 0xAA]))
-            keyboard.set_feature_answer(6)
-            error = expect(adbhid.Error, lambda: keyboard.set_feature_answer(256, b"x"))
-            assert error.code == adbhid.ADBHID_ERR_PARAM, error
+            # Rules are given at open; an answer's bytes can change later. Bad arguments are the library's errors.
+            error = expect(adbhid.Error, lambda: keyboard.set_rule_data(0, b"x"))
+            assert error.code == adbhid.ADBHID_ERR_PARAM, error  # the Node has no rule
+            error = expect(adbhid.Error, lambda: keyboard.reply(0, adbhid.ADBHID_REPLY_STALL))
+            assert error.code == adbhid.ADBHID_ERR_PARAM, error  # a token is 1 to 255
+            with device.batch():
+                answering = device.keyboard(rules=[adbhid.ControlRule(
+                    direction=adbhid.ADBHID_CONTROL_GET_REPORT, action=adbhid.ADBHID_CONTROL_ANSWER,
+                    report_type=adbhid.ADBHID_REPORT_TYPE_FEATURE, report_id=5, data=bytes([5, 0xAA]))])
+            answering.set_rule_data(0, bytes([5, 0xBB]))
+            answering.reply(1, adbhid.ADBHID_REPLY_DROP)
+            error = expect(adbhid.Error, lambda: device.keyboard(rules=[adbhid.ControlRule(
+                direction=adbhid.ADBHID_CONTROL_SET_REPORT, action=adbhid.ADBHID_CONTROL_ANSWER)]))
+            assert error.code == adbhid.ADBHID_ERR_PARAM, error  # ANSWER is for GET_REPORT only
             assert keyboard.raw and mouse.raw
 
         # Everything is released in reverse order, and closing twice is harmless.

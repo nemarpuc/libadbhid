@@ -58,7 +58,7 @@ the library's number of a Node, and the uhid device number appears in `adbhid_er
 A Device holds registrations; each has the Nodes (in open order) that share one uhid device. uhid has no
 request to extend a created device's descriptor ([PROTOCOL.md](PROTOCOL.md#uhid)), so any change of the set is
 applied by replacing the device: the Nodes' neutral reports (one shared drain deadline), a `DESTROY` frame for the
-old device, then `FEATURE` frames and a `CREATE` frame with the joined descriptor under a new number. Registrations
+old device, then `RULE` frames and a `CREATE` frame with the joined descriptor under a new number. Registrations
 are applied one at a time; a failure leaves the registration stale, and `adbhid_device_commit` applies it again. The
 rules for joining descriptors are pure code in `src/profiles/hid_layer.cpp`; the frames are in
 `src/api/registration_ops.cpp`. A batch only defers the applying, so a set of Nodes costs one device instead of one per Node.
@@ -128,7 +128,7 @@ The path allocates nothing: the send buffer is part of the Device, sized from `m
 ### Registration and close
 
 `adbhid_node_open` adds the Node to its registration and applies it: a `DESTROY` frame first when the registration already had a
-uhid device, then `FEATURE` frames, then one `CREATE` frame with the descriptor, whose `STATUS` answer the call waits for within the
+uhid device, then `RULE` frames, then one `CREATE` frame with the descriptor, whose `STATUS` answer the call waits for within the
 `control_timeout_ms` of its `adbhid_commit_timeouts`. If creating fails, the registration is put back as it was. A `DESTROY` that
 fails is remembered and sent first the next time the registration is applied, or at Device teardown.
 

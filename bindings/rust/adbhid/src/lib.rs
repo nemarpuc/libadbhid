@@ -154,19 +154,19 @@ impl NodeRef {
         result(unsafe { sys::adbhid_node_submit_blocking(self.as_ptr(), timeout_ms) })
     }
 
-    /// What the phone's GET_REPORT of one Feature report is answered with. `bytes` starts with the
-    /// Report ID when the descriptor has them. It replaces an earlier answer for the same
-    /// `report_id` and may be given at any time while the Node is open.
-    pub fn set_feature_answer(
+    /// Changes the bytes of ANSWER rule number `rule_index` (the order of the Identity's rules).
+    /// `bytes` starts with the Report ID when the descriptor has them. It may be given at any
+    /// time while the Node is open.
+    pub fn set_rule_data(
         self,
-        report_id: u32,
+        rule_index: u32,
         bytes: &[u8],
         control_timeout_ms: u32,
     ) -> Result<(), Error> {
         result(unsafe {
-            sys::adbhid_node_set_feature_answer(
+            sys::adbhid_node_set_rule_data(
                 self.as_ptr(),
-                report_id,
+                rule_index,
                 bytes.as_ptr(),
                 bytes.len(),
                 control_timeout_ms,
@@ -174,8 +174,31 @@ impl NodeRef {
         })
     }
 
-    /// The oldest event the phone sent to this Node (LEDs, rumble, open, close): the event and
-    /// the bytes of its report, or `None` when there is none.
+    /// Answers the request an ASK rule holds: `token` is the one of the event from
+    /// `poll_output`, `action` an `ADBHID_REPLY_*` value. `bytes` is the report for a GET_REPORT
+    /// answered with `ADBHID_REPLY_ANSWER` (none accepts a SET_REPORT) and empty otherwise.
+    pub fn reply(
+        self,
+        token: u32,
+        action: sys::adbhid_reply_action,
+        bytes: &[u8],
+        send_timeout_ms: u32,
+    ) -> Result<(), Error> {
+        result(unsafe {
+            sys::adbhid_node_reply(
+                self.as_ptr(),
+                token,
+                action,
+                bytes.as_ptr(),
+                bytes.len(),
+                send_timeout_ms,
+            )
+        })
+    }
+
+    /// The oldest event the phone sent to this Node (LEDs, rumble, open, close, a held GET_REPORT
+    /// or SET_REPORT with its `token`, start, stop): the event and the bytes of its report, or
+    /// `None` when there is none.
     pub fn poll_output(
         self,
         capacity: usize,
@@ -231,16 +254,25 @@ macro_rules! node_type {
                 self.0.poll_output(capacity)
             }
 
-            /// The answer to the phone's GET_REPORT of one Feature report (see
-            /// `NodeRef::set_feature_answer`).
-            pub fn set_feature_answer(
+            /// Changes the bytes of an ANSWER rule (see `NodeRef::set_rule_data`).
+            pub fn set_rule_data(
                 self,
-                report_id: u32,
+                rule_index: u32,
                 bytes: &[u8],
                 control_timeout_ms: u32,
             ) -> Result<(), Error> {
-                self.0
-                    .set_feature_answer(report_id, bytes, control_timeout_ms)
+                self.0.set_rule_data(rule_index, bytes, control_timeout_ms)
+            }
+
+            /// Answers the request an ASK rule holds (see `NodeRef::reply`).
+            pub fn reply(
+                self,
+                token: u32,
+                action: sys::adbhid_reply_action,
+                bytes: &[u8],
+                send_timeout_ms: u32,
+            ) -> Result<(), Error> {
+                self.0.reply(token, action, bytes, send_timeout_ms)
             }
 
             /// Sets the battery level; the Spec must have a battery report.
@@ -414,6 +446,49 @@ impl From<Error> for OpenError {
     }
 }
 
+/// What the agent does with the phone's GET_REPORT or SET_REPORT that a rule matches. A report type
+/// or Report ID left `None` matches any. The first rule that matches decides; a request no rule
+/// matches is refused.
+#[derive(Clone, Debug)]
+pub struct ControlRule {
+    /// `ADBHID_CONTROL_GET_REPORT` or `ADBHID_CONTROL_SET_REPORT`.
+    pub direction: u32,
+    /// `ADBHID_CONTROL_ANSWER` (GET only), `_ACCEPT` (SET only), `_ASK` or `_STALL`.
+    pub action: u32,
+    pub report_type: Option<u32>,
+    pub report_id: Option<u32>,
+    /// The report an ANSWER rule replies with.
+    pub bytes: Vec<u8>,
+    /// ASK only: how long the program has to reply, then `when_late` happens.
+    pub timeout_ms: u32,
+    /// ASK only: `ADBHID_LATE_STALL` or `ADBHID_LATE_DROP`.
+    pub when_late: u32,
+}
+
+impl ControlRule {
+    fn raw(&self) -> sys::adbhid_control_rule {
+        // SAFETY: every field is an integer or a pointer, and all-zero bytes are valid for each.
+        let mut rule: sys::adbhid_control_rule = unsafe { core::mem::zeroed() };
+        rule.direction = self.direction;
+        rule.action = self.action;
+        if let Some(report_type) = self.report_type {
+            rule.match_report_type = 1;
+            rule.report_type = report_type;
+        }
+        if let Some(report_id) = self.report_id {
+            rule.match_report_id = 1;
+            rule.report_id = report_id;
+        }
+        rule.timeout_ms = self.timeout_ms;
+        rule.when_late = self.when_late;
+        if !self.bytes.is_empty() {
+            rule.bytes = self.bytes.as_ptr();
+            rule.length = self.bytes.len() as u32;
+        }
+        rule
+    }
+}
+
 /// What a Node's uhid device calls itself, which is what the phone's input system sees.
 #[derive(Clone, Debug)]
 pub struct Identity {
@@ -423,6 +498,8 @@ pub struct Identity {
     pub product: u32,
     pub version: u32,
     pub country: u32,
+    /// The Node's control rules; none by default, so every request of the phone is refused.
+    pub rules: Vec<ControlRule>,
 }
 
 impl Identity {
@@ -435,7 +512,14 @@ impl Identity {
             product: 0,
             version: 0,
             country: 0,
+            rules: Vec::new(),
         }
+    }
+
+    /// The same device with one more control rule.
+    pub fn with_rule(mut self, rule: ControlRule) -> Self {
+        self.rules.push(rule);
+        self
     }
 
     /// The same device presented as built-in (`BUS_I2C`).
@@ -648,6 +732,12 @@ impl Device<'_> {
         placement.identity.product = identity.product;
         placement.identity.version = identity.version;
         placement.identity.country = identity.country;
+        let rules: Vec<sys::adbhid_control_rule> =
+            identity.rules.iter().map(ControlRule::raw).collect();
+        placement.rule_count = rules.len() as u32;
+        if !rules.is_empty() {
+            placement.rules = rules.as_ptr();
+        }
         let timeouts = commit_timeouts();
         let mut raw = core::ptr::null_mut();
         result(unsafe {

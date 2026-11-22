@@ -464,11 +464,12 @@ Output or Feature report longer than 4096 bytes is `ADBHID_ERR_OVERFLOW`.
   is the uhid report type (`adbhid_report_type`); `report_id` is the Report ID,
   or 0 when the descriptor has none, and the bytes start with the Report ID only
   when the descriptor has them.
-- **Feature.** `adbhid_node_set_feature_answer(node, report_id, bytes, length,
-  control_timeout_ms)` sets what the phone's `GET_REPORT` is answered with. It
-  can be called at any time while the Node is open, and a later call replaces
-  the earlier answer for that Report ID. The agent keeps 16 answers per Node.
-  A `SET_REPORT` the phone sends arrives as an `ADBHID_OUTPUT_SET_REPORT` event.
+- **Feature.** What the phone's `GET_REPORT` and `SET_REPORT` get is decided by the
+  Node's control rules ([API.md](API.md#control-rules)): an `ANSWER` rule replies with
+  bytes (`adbhid_node_set_rule_data` changes them at any time), an `ASK` rule lets the
+  program compute the answer with `adbhid_node_reply`. A `SET_REPORT` the phone sends
+  arrives as an `ADBHID_OUTPUT_SET_REPORT` event when a rule accepts or asks. With no
+  rule the request is refused.
 
 The descriptor is read for what the library needs (the wire length of each report, see
 [LIMITS.md](LIMITS.md#library-limits)); whether the phone's HID parser accepts it is

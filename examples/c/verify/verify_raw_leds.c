@@ -8,8 +8,10 @@
  * the phone sends an Output report back: the program prints each event it gets. Nothing needs to be
  * open on the phone.
  *
- * It also gives a Feature answer after the Node is open; the phone only asks for it when an
- * application sends GET_REPORT, so that part is checked by the call succeeding.
+ * It also gives the Node two control rules: an ANSWER rule for GET_REPORT of Feature report 1,
+ * whose bytes it changes after the Node is open, and an ASK rule for every SET_REPORT, which the
+ * program would answer with adbhid_node_reply. The phone only sends these when an application
+ * does, so that part is checked by the calls succeeding.
  *
  * See docs/QUICKSTART.md for the setup. Set VERIFY_BUS=24 to present the device as a built-in one.
  */
@@ -58,11 +60,18 @@ static int show_events(adbhid_node* node, int wait_ms) {
             verify_fail("poll output", result);
             return -1;
         }
-        printf("event kind=%d type=%u report_id=%u length=%u bytes:", (int)event.kind,
-               (unsigned)event.report_type, (unsigned)event.report_id, (unsigned)event.length);
+        printf("event kind=%d type=%u report_id=%u token=%u length=%u bytes:", (int)event.kind,
+               (unsigned)event.report_type, (unsigned)event.report_id, (unsigned)event.token,
+               (unsigned)event.length);
         for (uint32_t i = 0U; i < event.length; ++i)
             printf(" %02x", (unsigned)buffer[i]);
         printf("\n");
+        if (event.token != 0U) { /* a request the ASK rule holds: accept it */
+            const adbhid_result replied = adbhid_node_reply(node, event.token, ADBHID_REPLY_ANSWER,
+                                                            NULL, 0U, ADBHID_SEND_TIMEOUT_MS);
+            if (replied != ADBHID_OK)
+                verify_fail("reply", replied);
+        }
         if (event.kind == ADBHID_OUTPUT_REPORT)
             ++outputs;
     }
@@ -98,7 +107,24 @@ int main(void) {
         verify_fail("raw spec create", result);
         goto done;
     }
-    const adbhid_node_placement placement = verify_placement(1U);
+    const uint8_t initial[3] = {1U, 0x00U, 0x00U};
+    adbhid_control_rule rules[2];
+    memset(rules, 0, sizeof(rules));
+    rules[0].direction = ADBHID_CONTROL_GET_REPORT;
+    rules[0].match_report_type = 1U;
+    rules[0].report_type = ADBHID_REPORT_TYPE_FEATURE;
+    rules[0].match_report_id = 1U;
+    rules[0].report_id = 1U;
+    rules[0].action = ADBHID_CONTROL_ANSWER;
+    rules[0].bytes = initial;
+    rules[0].length = sizeof(initial);
+    rules[1].direction = ADBHID_CONTROL_SET_REPORT;
+    rules[1].action = ADBHID_CONTROL_ASK;
+    rules[1].timeout_ms = 1000U;
+    rules[1].when_late = ADBHID_LATE_STALL;
+    adbhid_node_placement placement = verify_placement(1U);
+    placement.rule_count = 2U;
+    placement.rules = rules;
     result = adbhid_node_open(device, spec, &placement, &timeouts, &node);
     adbhid_spec_release(spec);
     if (result != ADBHID_OK) {
@@ -107,13 +133,12 @@ int main(void) {
     }
 
     const uint8_t answer[3] = {1U, 0xABU, 0xCDU};
-    result =
-        adbhid_node_set_feature_answer(node, 1U, answer, sizeof(answer), ADBHID_CONTROL_TIMEOUT_MS);
+    result = adbhid_node_set_rule_data(node, 0U, answer, sizeof(answer), ADBHID_CONTROL_TIMEOUT_MS);
     if (result != ADBHID_OK) {
-        verify_fail("set feature answer", result);
+        verify_fail("set rule data", result);
         goto done;
     }
-    printf("feature answer set after open\n");
+    printf("rule data set after open\n");
 
     show_events(node, 300); /* the phone's open of the device */
     int total = 0;

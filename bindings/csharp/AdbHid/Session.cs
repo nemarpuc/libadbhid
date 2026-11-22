@@ -12,10 +12,17 @@ public sealed record DeviceSummary(string? Serial, string? State, string? Produc
 
 /// <summary>What a Node's uhid device calls itself, which is what the phone's input system sees.
 /// Bus 3 (BUS_USB, the default) makes Android treat it as external; 0x18 (BUS_I2C) makes it built-in (docs/PROTOCOL.md).
-/// <see cref="Features"/> are (report id, bytes) answers to GET_REPORT.</summary>
+/// <see cref="Rules"/> decide the phone's GET_REPORT and SET_REPORT; with none, every request is refused.</summary>
 public sealed record NodeIdentity(string Name, uint Bus = 3, uint Vendor = 0, uint Product = 0, uint Version = 0, uint Country = 0,
                                   string? Phys = null, string? Uniq = null,
-                                  IReadOnlyList<(uint ReportId, byte[] Data)>? Features = null);
+                                  IReadOnlyList<ControlRuleSpec>? Rules = null);
+
+/// <summary>What the agent does with the phone's GET_REPORT or SET_REPORT that this rule matches.
+/// <c>Direction</c> is <c>Native.ADBHID_CONTROL_GET_REPORT</c> or <c>_SET_REPORT</c>; <c>Action</c> is <c>ADBHID_CONTROL_ANSWER</c> (GET only, replies with
+/// <c>Data</c>), <c>_ACCEPT</c> (SET only), <c>_ASK</c> (the program replies with <see cref="AdbNode.Reply"/> within <c>TimeoutMs</c>, else <c>WhenLate</c> happens)
+/// or <c>_STALL</c>. A <c>ReportType</c> or <c>ReportId</c> left null matches any. The first rule that matches decides; a request no rule matches is refused.</summary>
+public sealed record ControlRuleSpec(int Direction, int Action, uint? ReportType = null, uint? ReportId = null, byte[]? Data = null,
+                                     uint TimeoutMs = 0, int WhenLate = 0);
 
 /// <summary>A Context for the adb server at <c>host</c>:<c>port</c> (127.0.0.1:5037 unless told otherwise), with an internal event thread and no logging unless <c>options</c> says otherwise.</summary>
 public sealed class AdbSession : IDisposable
@@ -179,22 +186,32 @@ public sealed class AdbDevice : IDisposable
                 Name = Text(identity.Name), Phys = Text(identity.Phys), Uniq = Text(identity.Uniq), Bus = identity.Bus,
                 Vendor = identity.Vendor, Product = identity.Product, Version = identity.Version, Country = identity.Country,
             };
-            if (identity.Features is { Count: > 0 })
+            if (identity.Rules is { Count: > 0 })
             {
-                var size = Marshal.SizeOf<FeatureAnswer>();
-                var table = Marshal.AllocCoTaskMem(size * identity.Features.Count);
+                var size = Marshal.SizeOf<ControlRule>();
+                var table = Marshal.AllocCoTaskMem(size * identity.Rules.Count);
                 blocks.Add(table);
-                for (var i = 0; i < identity.Features.Count; i++)
+                for (var i = 0; i < identity.Rules.Count; i++)
                 {
-                    var (reportId, data) = identity.Features[i];
-                    var bytes = Marshal.AllocCoTaskMem(Math.Max(data.Length, 1));
-                    blocks.Add(bytes);
-                    Marshal.Copy(data, 0, bytes, data.Length);
-                    Marshal.StructureToPtr(new FeatureAnswer { ReportId = reportId, Length = (uint)data.Length, Bytes = bytes },
-                                           table + i * size, false);
+                    var rule = identity.Rules[i];
+                    var raw = new ControlRule
+                    {
+                        Direction = (uint)rule.Direction, Action = (uint)rule.Action, TimeoutMs = rule.TimeoutMs, WhenLate = (uint)rule.WhenLate,
+                        MatchReportType = rule.ReportType.HasValue ? 1u : 0u, ReportType = rule.ReportType ?? 0u,
+                        MatchReportId = rule.ReportId.HasValue ? 1u : 0u, ReportId = rule.ReportId ?? 0u,
+                    };
+                    if (rule.Data is { Length: > 0 })
+                    {
+                        var bytes = Marshal.AllocCoTaskMem(rule.Data.Length);
+                        blocks.Add(bytes);
+                        Marshal.Copy(rule.Data, 0, bytes, rule.Data.Length);
+                        raw.Bytes = bytes;
+                        raw.Length = (uint)rule.Data.Length;
+                    }
+                    Marshal.StructureToPtr(raw, table + i * size, false);
                 }
-                placement.FeatureCount = (uint)identity.Features.Count;
-                placement.Features = table;
+                placement.RuleCount = (uint)identity.Rules.Count;
+                placement.Rules = table;
             }
             var timeouts = AdbSession.Timeouts();
             AdbHidException.Check(Native.NodeOpen(_device, spec, in placement, in timeouts, out var raw));
@@ -291,7 +308,7 @@ public abstract class AdbNode : IDisposable
     public void SubmitBlocking(uint timeoutMs = Native.ADBHID_SEND_TIMEOUT_MS) =>
         AdbHidException.Check(Native.NodeSubmitBlocking(_node, timeoutMs));
 
-    /// <summary>The oldest event the phone sent to this Node (LEDs, rumble, open, close) and its report bytes, or null when there is none.</summary>
+    /// <summary>The oldest event the phone sent to this Node (LEDs, rumble, open, close, a held GET_REPORT or SET_REPORT with its <c>Token</c>, start, stop) and its report bytes, or null when there is none.</summary>
     public (OutputEvent Event, byte[] Data)? PollOutput(int capacity = 4096)
     {
         var buffer = Marshal.AllocHGlobal(Math.Max(capacity, 1));
@@ -312,14 +329,30 @@ public abstract class AdbNode : IDisposable
         }
     }
 
-    /// <summary>Sets what the phone's GET_REPORT of one Feature report is answered with. <paramref name="data"/> starts with the Report ID when the descriptor has them; it replaces an earlier answer for the same Report ID and may be given at any time while the Node is open.</summary>
-    public void SetFeatureAnswer(uint reportId, byte[] data, uint controlTimeoutMs = Native.ADBHID_CONTROL_TIMEOUT_MS)
+    /// <summary>Changes the bytes of ANSWER rule number <paramref name="ruleIndex"/> (the order of <see cref="NodeIdentity.Rules"/>). <paramref name="data"/> starts with the Report ID when the descriptor has them; it may be given at any time while the Node is open.</summary>
+    public void SetRuleData(uint ruleIndex, byte[] data, uint controlTimeoutMs = Native.ADBHID_CONTROL_TIMEOUT_MS)
     {
         var buffer = Marshal.AllocHGlobal(Math.Max(data.Length, 1));
         try
         {
             Marshal.Copy(data, 0, buffer, data.Length);
-            AdbHidException.Check(Native.NodeSetFeatureAnswer(_node, reportId, buffer, (nuint)data.Length, controlTimeoutMs));
+            AdbHidException.Check(Native.NodeSetRuleData(_node, ruleIndex, buffer, (nuint)data.Length, controlTimeoutMs));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    /// <summary>Answers the request an ASK rule holds (<c>OutputEvent.Token</c>): <c>ReplyAction.Answer</c> with the report for a GET_REPORT (none accepts a SET_REPORT), <c>Stall</c> or <c>Drop</c>.</summary>
+    public void Reply(uint token, ReplyAction action, byte[]? data = null, uint sendTimeoutMs = Native.ADBHID_SEND_TIMEOUT_MS)
+    {
+        data ??= Array.Empty<byte>();
+        var buffer = Marshal.AllocHGlobal(Math.Max(data.Length, 1));
+        try
+        {
+            Marshal.Copy(data, 0, buffer, data.Length);
+            AdbHidException.Check(Native.NodeReply(_node, token, action, buffer, (nuint)data.Length, sendTimeoutMs));
         }
         finally
         {

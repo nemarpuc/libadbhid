@@ -119,7 +119,7 @@ void test_open_failures() {
     s.server.configure(s.phone, config);
     ADBHID_CHECK(s.open_device() == ADBHID_ERR_AGENT_VERSION);
 
-    config.agent_version = 1U;
+    config.agent_version = static_cast<std::uint8_t>(ADBHID_FRAME_VERSION);
     config.uhid_errno = 13U;
     s.server.configure(s.phone, config);
     ADBHID_CHECK(s.open_device() == ADBHID_ERR_NO_UHID);
@@ -248,31 +248,114 @@ void test_identity_validation() {
     ADBHID_CHECK(adbhid_node_open(s.device, spec, &placement, timeouts, &node) ==
                  ADBHID_ERR_UNSET_FIELD);
     placement = placement_of(1U, "ok", 3U);
-    placement.feature_count = 1U;
+    placement.rule_count = 1U;
     ADBHID_CHECK(adbhid_node_open(s.device, spec, &placement, timeouts, &node) == ADBHID_ERR_PARAM);
     ADBHID_CHECK(s.server.created().empty());
     adbhid_spec_release(spec);
     ADBHID_CHECK(s.close() == ADBHID_OK);
 }
 
-void test_features_reach_agent_first() {
+adbhid_control_rule answer_rule(const std::uint32_t report_id, const std::uint8_t* bytes,
+                                const std::uint32_t length) {
+    adbhid_control_rule rule{};
+    rule.direction = ADBHID_CONTROL_GET_REPORT;
+    rule.match_report_type = 1U;
+    rule.report_type = ADBHID_REPORT_TYPE_FEATURE;
+    rule.match_report_id = 1U;
+    rule.report_id = report_id;
+    rule.action = ADBHID_CONTROL_ANSWER;
+    rule.bytes = bytes;
+    rule.length = length;
+    return rule;
+}
+
+adbhid_control_rule ask_rule(const std::uint32_t direction) {
+    adbhid_control_rule rule{};
+    rule.direction = direction;
+    rule.action = ADBHID_CONTROL_ASK;
+    rule.timeout_ms = 1000U;
+    rule.when_late = ADBHID_LATE_STALL;
+    return rule;
+}
+
+void test_rules_reach_agent_first() {
     Session s;
     adbhid_spec* spec = sim::make_keyboard_spec();
     const std::uint8_t answer[3] = {0x05U, 0xAAU, 0xBBU};
-    const adbhid_feature_answer features[1] = {{5U, 3U, answer}};
-    adbhid_node_placement placement = placement_of(1U, "with features", 3U);
-    placement.feature_count = 1U;
-    placement.features = features;
+    adbhid_control_rule rules[3] = {
+        answer_rule(5U, answer, 3U), ask_rule(ADBHID_CONTROL_SET_REPORT), {}};
+    rules[2].direction = ADBHID_CONTROL_SET_REPORT;
+    rules[2].action = ADBHID_CONTROL_ACCEPT;
+    adbhid_node_placement placement = placement_of(1U, "with rules", 3U);
+    placement.rule_count = 3U;
+    placement.rules = rules;
     ADBHID_CHECK(s.open(nullptr));
     const adbhid_result opened = adbhid_node_open(
         s.device, spec, &placement, commit_timeouts_of(sim::kControlTimeoutMs, 100U), &s.node);
     ADBHID_CHECK(opened == ADBHID_OK);
-    const std::vector<fake::Feature> seen = s.server.features();
-    ADBHID_CHECK(seen.size() == 1U);
-    if (seen.size() == 1U) {
-        ADBHID_CHECK(seen[0].report_id == 5U);
-        ADBHID_CHECK(seen[0].bytes == std::vector<std::uint8_t>(answer, answer + 3));
+    const std::vector<fake::Rule> seen = s.server.rules();
+    ADBHID_CHECK(seen.size() == 3U);
+    if (seen.size() == 3U) {
+        ADBHID_CHECK(seen[0].index == 0U && seen[0].direction == ADBHID_FRAME_DIR_GET);
+        ADBHID_CHECK(seen[0].report_type == ADBHID_REPORT_TYPE_FEATURE &&
+                     seen[0].match_report_id == 1U && seen[0].report_id == 5U);
+        ADBHID_CHECK(seen[0].action == ADBHID_FRAME_RULE_ANSWER &&
+                     seen[0].bytes == std::vector<std::uint8_t>(answer, answer + 3));
+        // A rule that names no report type matches every type.
+        ADBHID_CHECK(seen[1].index == 1U && seen[1].report_type == ADBHID_RULE_ANY_TYPE &&
+                     seen[1].match_report_id == 0U && seen[1].action == ADBHID_FRAME_RULE_ASK &&
+                     seen[1].timeout_ms == 1000U && seen[1].when_late == ADBHID_FRAME_LATE_STALL);
+        ADBHID_CHECK(seen[2].index == 2U && seen[2].action == ADBHID_FRAME_RULE_ACCEPT);
     }
+    adbhid_spec_release(spec);
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+}
+
+void test_rule_validation() {
+    Session s;
+    adbhid_spec* spec = sim::make_keyboard_spec();
+    ADBHID_CHECK(s.open(nullptr));
+    const adbhid_commit_timeouts* timeouts = commit_timeouts_of(sim::kControlTimeoutMs, 100U);
+    const std::uint8_t bytes[2] = {1U, 2U};
+    adbhid_control_rule rule{};
+    auto outcome = [&](const adbhid_control_rule& candidate) {
+        adbhid_node_placement placement = placement_of(1U, "rules", 3U);
+        placement.rule_count = 1U;
+        placement.rules = &candidate;
+        adbhid_node* node = nullptr;
+        return adbhid_node_open(s.device, spec, &placement, timeouts, &node);
+    };
+    ADBHID_CHECK(outcome(rule) == ADBHID_ERR_UNSET_FIELD); // no direction, no action
+    rule = answer_rule(1U, bytes, 2U);
+    rule.direction = ADBHID_CONTROL_SET_REPORT;
+    ADBHID_CHECK(outcome(rule) == ADBHID_ERR_PARAM); // ANSWER answers a GET_REPORT only
+    rule = ask_rule(ADBHID_CONTROL_GET_REPORT);
+    rule.action = ADBHID_CONTROL_ACCEPT;
+    ADBHID_CHECK(outcome(rule) == ADBHID_ERR_PARAM); // ACCEPT takes a SET_REPORT only
+    rule = ask_rule(ADBHID_CONTROL_GET_REPORT);
+    rule.timeout_ms = 0U;
+    ADBHID_CHECK(outcome(rule) == ADBHID_ERR_UNSET_FIELD); // ASK has no default timeout
+    rule = ask_rule(ADBHID_CONTROL_GET_REPORT);
+    rule.when_late = 0U;
+    ADBHID_CHECK(outcome(rule) == ADBHID_ERR_UNSET_FIELD); // nor a default for lateness
+    rule = ask_rule(ADBHID_CONTROL_GET_REPORT);
+    rule.timeout_ms = ADBHID_CONTROL_MAX_TIMEOUT_MS + 1U;
+    ADBHID_CHECK(outcome(rule) == ADBHID_ERR_PARAM); // the kernel gives up at 5 seconds
+    rule = ask_rule(ADBHID_CONTROL_GET_REPORT);
+    rule.report_id = 3U; // a value with no match flag
+    ADBHID_CHECK(outcome(rule) == ADBHID_ERR_PARAM);
+    rule = ask_rule(ADBHID_CONTROL_GET_REPORT);
+    rule.bytes = bytes;
+    rule.length = 2U; // bytes belong to ANSWER only
+    ADBHID_CHECK(outcome(rule) == ADBHID_ERR_PARAM);
+    rule = answer_rule(256U, bytes, 2U);
+    ADBHID_CHECK(outcome(rule) == ADBHID_ERR_PARAM);
+    rule = answer_rule(1U, bytes, 4097U);
+    ADBHID_CHECK(outcome(rule) == ADBHID_ERR_OVERFLOW);
+    rule = answer_rule(1U, bytes, 2U);
+    rule.reserved = 1U;
+    ADBHID_CHECK(outcome(rule) == ADBHID_ERR_UNSET_FIELD);
+    ADBHID_CHECK(s.server.rules().empty()); // nothing was sent
     adbhid_spec_release(spec);
     ADBHID_CHECK(s.close() == ADBHID_OK);
 }
@@ -493,10 +576,18 @@ adbhid_spec* make_raw_keyboard_with_leds() {
     return spec;
 }
 
-void test_raw_output_and_feature() {
+void test_raw_output_and_rule_data() {
     Session s;
     adbhid_spec* spec = make_raw_keyboard_with_leds();
-    ADBHID_CHECK(s.open(spec));
+    const std::uint8_t initial[2] = {0x01U, 0x00U};
+    const adbhid_control_rule rule = answer_rule(1U, initial, 2U);
+    adbhid_node_placement placement = placement_of(1U, "raw leds", 3U);
+    placement.rule_count = 1U;
+    placement.rules = &rule;
+    ADBHID_CHECK(s.open(nullptr));
+    ADBHID_CHECK(adbhid_node_open(s.device, spec, &placement,
+                                  commit_timeouts_of(sim::kControlTimeoutMs, 100U),
+                                  &s.node) == ADBHID_OK);
     const std::uint8_t node = s.server.created().at(0U).node;
     adbhid_output_event event{};
     event.struct_size = sizeof(event);
@@ -511,35 +602,119 @@ void test_raw_output_and_feature() {
                  event.report_type == ADBHID_REPORT_TYPE_OUTPUT);
     ADBHID_CHECK(event.report_id == 1U && event.length == 2U && buffer[1] == 0x05U);
 
-    // An answer can be given after the Node is open, and replaced.
+    // An answer's bytes can be changed after the Node is open, more than once.
     const std::uint8_t first[3] = {0x01U, 0xAAU, 0xBBU};
     const std::uint8_t second[3] = {0x01U, 0xCCU, 0xDDU};
-    ADBHID_CHECK(adbhid_node_set_feature_answer(s.node, 1U, first, 3U, sim::kControlTimeoutMs) ==
+    ADBHID_CHECK(adbhid_node_set_rule_data(s.node, 0U, first, 3U, sim::kControlTimeoutMs) ==
                  ADBHID_OK);
-    ADBHID_CHECK(adbhid_node_set_feature_answer(s.node, 1U, second, 3U, sim::kControlTimeoutMs) ==
+    ADBHID_CHECK(adbhid_node_set_rule_data(s.node, 0U, second, 3U, sim::kControlTimeoutMs) ==
                  ADBHID_OK);
-    ADBHID_CHECK(adbhid_node_set_feature_answer(s.node, 2U, nullptr, 0U, sim::kControlTimeoutMs) ==
+    ADBHID_CHECK(adbhid_node_set_rule_data(s.node, 0U, nullptr, 0U, sim::kControlTimeoutMs) ==
                  ADBHID_OK);
-    const std::vector<fake::Feature> seen = s.server.features();
-    ADBHID_CHECK(seen.size() == 3U);
-    if (seen.size() == 3U) {
-        ADBHID_CHECK(seen[0].node == node && seen[0].report_id == 1U &&
-                     seen[0].bytes == std::vector<std::uint8_t>(first, first + 3));
-        ADBHID_CHECK(seen[1].bytes == std::vector<std::uint8_t>(second, second + 3));
-        ADBHID_CHECK(seen[2].report_id == 2U && seen[2].bytes.empty());
+    const std::vector<fake::Rule> seen = s.server.rules();
+    ADBHID_CHECK(seen.size() == 4U); // the Node's one rule at open, then three changes
+    if (seen.size() == 4U) {
+        ADBHID_CHECK(seen[1].node == node && seen[1].index == 0U &&
+                     seen[1].bytes == std::vector<std::uint8_t>(first, first + 3));
+        ADBHID_CHECK(seen[2].bytes == std::vector<std::uint8_t>(second, second + 3));
+        ADBHID_CHECK(seen[3].index == 0U && seen[3].bytes.empty());
     }
     // Bad arguments are refused before anything is sent.
-    ADBHID_CHECK(adbhid_node_set_feature_answer(nullptr, 1U, first, 3U, sim::kControlTimeoutMs) ==
+    ADBHID_CHECK(adbhid_node_set_rule_data(nullptr, 0U, first, 3U, sim::kControlTimeoutMs) ==
                  ADBHID_ERR_PARAM);
-    ADBHID_CHECK(adbhid_node_set_feature_answer(s.node, 256U, first, 3U, sim::kControlTimeoutMs) ==
+    ADBHID_CHECK(adbhid_node_set_rule_data(s.node, 1U, first, 3U, sim::kControlTimeoutMs) ==
+                 ADBHID_ERR_PARAM); // the Node has one rule
+    ADBHID_CHECK(adbhid_node_set_rule_data(s.node, 0U, nullptr, 3U, sim::kControlTimeoutMs) ==
                  ADBHID_ERR_PARAM);
-    ADBHID_CHECK(adbhid_node_set_feature_answer(s.node, 1U, nullptr, 3U, sim::kControlTimeoutMs) ==
-                 ADBHID_ERR_PARAM);
-    ADBHID_CHECK(adbhid_node_set_feature_answer(s.node, 1U, first, 4097U, sim::kControlTimeoutMs) ==
+    ADBHID_CHECK(adbhid_node_set_rule_data(s.node, 0U, first, 4097U, sim::kControlTimeoutMs) ==
                  ADBHID_ERR_OVERFLOW);
-    ADBHID_CHECK(adbhid_node_set_feature_answer(s.node, 1U, first, 3U, 0U) ==
+    ADBHID_CHECK(adbhid_node_set_rule_data(s.node, 0U, first, 3U, 0U) == ADBHID_ERR_UNSET_FIELD);
+    ADBHID_CHECK(s.server.rules().size() == 4U);
+    adbhid_spec_release(spec);
+    ADBHID_CHECK(s.close() == ADBHID_OK);
+}
+
+// An ASK rule: the phone's request reaches the program with a token, and the reply goes back
+// to the agent under that token.
+void test_ask_token_and_reply() {
+    Session s;
+    adbhid_spec* spec = make_raw_keyboard_with_leds();
+    adbhid_control_rule rules[2] = {ask_rule(ADBHID_CONTROL_GET_REPORT),
+                                    ask_rule(ADBHID_CONTROL_SET_REPORT)};
+    adbhid_node_placement placement = placement_of(1U, "ask", 3U);
+    placement.rule_count = 2U;
+    placement.rules = rules;
+    ADBHID_CHECK(s.open(nullptr));
+    ADBHID_CHECK(adbhid_node_open(s.device, spec, &placement,
+                                  commit_timeouts_of(sim::kControlTimeoutMs, 100U),
+                                  &s.node) == ADBHID_OK);
+    const std::uint8_t node = s.server.created().at(0U).node;
+    adbhid_output_event event{};
+    event.struct_size = sizeof(event);
+    std::uint8_t buffer[8] = {};
+    // A held GET_REPORT of Feature report 1: no bytes, a token.
+    ADBHID_CHECK(s.server.push_output(node, ADBHID_FRAME_OUT_GET_REPORT, ADBHID_REPORT_TYPE_FEATURE,
+                                      1U, {}, 42U));
+    ADBHID_CHECK(s.pump_until([&] {
+        return adbhid_node_poll_output(s.node, &event, buffer, sizeof(buffer)) == ADBHID_OK;
+    }));
+    ADBHID_CHECK(event.kind == ADBHID_OUTPUT_GET_REPORT && event.token == 42U &&
+                 event.report_type == ADBHID_REPORT_TYPE_FEATURE && event.report_id == 1U &&
+                 event.length == 0U);
+    const std::uint8_t report[3] = {0x01U, 0x11U, 0x22U};
+    ADBHID_CHECK(adbhid_node_reply(s.node, 42U, ADBHID_REPLY_ANSWER, report, 3U,
+                                   sim::kSendTimeoutMs) == ADBHID_OK);
+    // A held SET_REPORT: the data and a token; the program accepts, then refuses another.
+    ADBHID_CHECK(s.server.push_output(node, ADBHID_FRAME_OUT_SET_REPORT, ADBHID_REPORT_TYPE_FEATURE,
+                                      1U, {0x01U, 0x07U}, 43U));
+    ADBHID_CHECK(s.pump_until([&] {
+        return adbhid_node_poll_output(s.node, &event, buffer, sizeof(buffer)) == ADBHID_OK;
+    }));
+    ADBHID_CHECK(event.kind == ADBHID_OUTPUT_SET_REPORT && event.token == 43U &&
+                 event.length == 2U && buffer[1] == 0x07U);
+    ADBHID_CHECK(adbhid_node_reply(s.node, 43U, ADBHID_REPLY_ANSWER, nullptr, 0U,
+                                   sim::kSendTimeoutMs) == ADBHID_OK);
+    ADBHID_CHECK(adbhid_node_reply(s.node, 44U, ADBHID_REPLY_STALL, nullptr, 0U,
+                                   sim::kSendTimeoutMs) == ADBHID_OK);
+    ADBHID_CHECK(adbhid_node_reply(s.node, 45U, ADBHID_REPLY_DROP, nullptr, 0U,
+                                   sim::kSendTimeoutMs) == ADBHID_OK);
+    ADBHID_CHECK(s.server.wait_replies(4U, 2000U));
+    const std::vector<fake::Reply> replies = s.server.replies();
+    ADBHID_CHECK(replies.size() == 4U);
+    if (replies.size() == 4U) {
+        ADBHID_CHECK(replies[0].node == node && replies[0].token == 42U &&
+                     replies[0].action == ADBHID_FRAME_REPLY_ANSWER &&
+                     replies[0].bytes == std::vector<std::uint8_t>(report, report + 3));
+        ADBHID_CHECK(replies[1].token == 43U && replies[1].bytes.empty());
+        ADBHID_CHECK(replies[2].token == 44U && replies[2].action == ADBHID_FRAME_REPLY_STALL);
+        ADBHID_CHECK(replies[3].token == 45U && replies[3].action == ADBHID_FRAME_REPLY_DROP);
+    }
+    // START and STOP reach the program too.
+    ADBHID_CHECK(s.server.push_output(node, ADBHID_FRAME_OUT_START, 0U, 0U, {}));
+    ADBHID_CHECK(s.pump_until([&] {
+        return adbhid_node_poll_output(s.node, &event, buffer, sizeof(buffer)) == ADBHID_OK;
+    }));
+    ADBHID_CHECK(event.kind == ADBHID_OUTPUT_START && event.token == 0U);
+    ADBHID_CHECK(s.server.push_output(node, ADBHID_FRAME_OUT_STOP, 0U, 0U, {}));
+    ADBHID_CHECK(s.pump_until([&] {
+        return adbhid_node_poll_output(s.node, &event, buffer, sizeof(buffer)) == ADBHID_OK;
+    }));
+    ADBHID_CHECK(event.kind == ADBHID_OUTPUT_STOP);
+    // Bad arguments are refused before anything is sent.
+    ADBHID_CHECK(adbhid_node_reply(s.node, 0U, ADBHID_REPLY_STALL, nullptr, 0U,
+                                   sim::kSendTimeoutMs) == ADBHID_ERR_PARAM);
+    ADBHID_CHECK(adbhid_node_reply(s.node, 256U, ADBHID_REPLY_STALL, nullptr, 0U,
+                                   sim::kSendTimeoutMs) == ADBHID_ERR_PARAM);
+    ADBHID_CHECK(adbhid_node_reply(s.node, 1U, 9, nullptr, 0U, sim::kSendTimeoutMs) ==
+                 ADBHID_ERR_PARAM);
+    ADBHID_CHECK(adbhid_node_reply(s.node, 1U, ADBHID_REPLY_STALL, report, 3U,
+                                   sim::kSendTimeoutMs) == ADBHID_ERR_PARAM);
+    ADBHID_CHECK(adbhid_node_reply(s.node, 1U, ADBHID_REPLY_ANSWER, report, 4097U,
+                                   sim::kSendTimeoutMs) == ADBHID_ERR_OVERFLOW);
+    ADBHID_CHECK(adbhid_node_reply(s.node, 1U, ADBHID_REPLY_STALL, nullptr, 0U, 0U) ==
                  ADBHID_ERR_UNSET_FIELD);
-    ADBHID_CHECK(s.server.features().size() == 3U);
+    ADBHID_CHECK(adbhid_node_reply(nullptr, 1U, ADBHID_REPLY_STALL, nullptr, 0U,
+                                   sim::kSendTimeoutMs) == ADBHID_ERR_PARAM);
     adbhid_spec_release(spec);
     ADBHID_CHECK(s.close() == ADBHID_OK);
 }
@@ -574,12 +749,14 @@ void test_sim_adb() {
     test_device_options();
     test_keyboard_reports();
     test_identity_validation();
-    test_features_reach_agent_first();
+    test_rules_reach_agent_first();
+    test_rule_validation();
     test_shared_registration();
     test_node_close_destroys_device();
     test_output_events();
     test_output_queue_drops_oldest();
-    test_raw_output_and_feature();
+    test_raw_output_and_rule_data();
+    test_ask_token_and_reply();
     test_output_report_id_follows_the_descriptor();
     test_create_refused();
     test_phone_disappears();

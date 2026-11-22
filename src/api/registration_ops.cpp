@@ -179,13 +179,13 @@ adbhid_result apply_registration(adbhid_device* device, Registration* registrati
     }
     const adbhid_node* first = registration->members.front();
     // Members of one uhid device share its identity; the first member's is the one sent, and the
-    // feature answers of all members are merged in open order.
-    std::vector<adb::transport::FeatureAnswer> features;
+    // control rules of all members are joined in open order.
+    std::vector<adb::transport::ControlRule> rules;
     for (const adbhid_node* member : registration->members) {
-        features.insert(features.end(), member->features.begin(), member->features.end());
+        rules.insert(rules.end(), member->rules.begin(), member->rules.end());
     }
     const adbhid_result registered =
-        transport->register_hid(hid_id, first->identity, features, joined.bytes.data(),
+        transport->register_hid(hid_id, first->identity, rules, joined.bytes.data(),
                                 joined.bytes.size(), timeouts.control_timeout_ms);
     if (registered != ADBHID_OK) {
         adb::detail::log_event(

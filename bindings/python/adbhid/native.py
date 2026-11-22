@@ -15,6 +15,7 @@ import os
 from typing import Union
 
 ADBHID_CONNECT_TIMEOUT_MS = 10000
+ADBHID_CONTROL_MAX_TIMEOUT_MS = 5000
 ADBHID_CONTROL_TIMEOUT_MS = 2000
 ADBHID_DRAIN_TIMEOUT_MS = 1000
 ADBHID_SEND_TIMEOUT_MS = 500
@@ -86,10 +87,24 @@ ADBHID_USAGE_ON_OFF_PAIR = 7
 ADBHID_USAGE_LINEAR = 8
 ADBHID_USAGE_DYNAMIC_VALUE = 9
 ADBHID_USAGE_NAMED_ARRAY = 10
+ADBHID_CONTROL_GET_REPORT = 1
+ADBHID_CONTROL_SET_REPORT = 2
+ADBHID_CONTROL_ANSWER = 1
+ADBHID_CONTROL_ACCEPT = 2
+ADBHID_CONTROL_ASK = 3
+ADBHID_CONTROL_STALL = 4
+ADBHID_LATE_STALL = 1
+ADBHID_LATE_DROP = 2
+ADBHID_REPLY_ANSWER = 1
+ADBHID_REPLY_STALL = 2
+ADBHID_REPLY_DROP = 3
 ADBHID_OUTPUT_REPORT = 1
 ADBHID_OUTPUT_SET_REPORT = 2
 ADBHID_OUTPUT_OPEN = 3
 ADBHID_OUTPUT_CLOSE = 4
+ADBHID_OUTPUT_GET_REPORT = 5
+ADBHID_OUTPUT_START = 6
+ADBHID_OUTPUT_STOP = 7
 ADBHID_REPORT_TYPE_FEATURE = 0
 ADBHID_REPORT_TYPE_OUTPUT = 1
 ADBHID_REPORT_TYPE_INPUT = 2
@@ -225,13 +240,21 @@ class Identity(c.Structure):
     ]
 
 
-class FeatureAnswer(c.Structure):
-    """The answer to a HID GET_REPORT for one Report ID, given before the device exists so the agent can answer without a round trip."""
+class ControlRule(c.Structure):
+    """A request matches a rule when its direction is the rule's, its report type is the rule's (when match_report_type is 1) and its Report ID is the rule's (when match_report_id is 1)."""
 
     _fields_ = [
+        ("direction", c.c_uint32),
+        ("match_report_type", c.c_uint32),
+        ("report_type", c.c_uint32),
+        ("match_report_id", c.c_uint32),
         ("report_id", c.c_uint32),
-        ("length", c.c_uint32),
+        ("action", c.c_uint32),
+        ("timeout_ms", c.c_uint32),
+        ("when_late", c.c_uint32),
         ("bytes", c.POINTER(c.c_uint8)),
+        ("length", c.c_uint32),
+        ("reserved", c.c_uint32),
     ]
 
 
@@ -240,7 +263,7 @@ class OutputEvent(c.Structure):
 
     _fields_ = [
         ("struct_size", c.c_uint32),
-        ("reserved", c.c_uint32),
+        ("token", c.c_uint32),
         ("kind", c.c_int32),
         ("report_type", c.c_uint32),
         ("report_id", c.c_uint32),
@@ -260,9 +283,9 @@ class NodePlacement(c.Structure):
         ("struct_size", c.c_uint32),
         ("reserved", c.c_uint32),
         ("registration", c.c_uint32),
-        ("feature_count", c.c_uint32),
+        ("rule_count", c.c_uint32),
         ("identity", Identity),
-        ("features", c.POINTER(FeatureAnswer)),
+        ("rules", c.POINTER(ControlRule)),
     ]
 
     def __init__(self, *args: object, **kwargs: object) -> None:
@@ -688,7 +711,7 @@ ABI_STRUCTS = {
     "adbhid_linux_hid_policy": LinuxHidPolicy,
     "adbhid_device_options": DeviceOptions,
     "adbhid_identity": Identity,
-    "adbhid_feature_answer": FeatureAnswer,
+    "adbhid_control_rule": ControlRule,
     "adbhid_output_event": OutputEvent,
     "adbhid_node_placement": NodePlacement,
     "adbhid_commit_timeouts": CommitTimeouts,
@@ -760,7 +783,8 @@ def load(path: Union[os.PathLike, str]) -> c.CDLL:
     declare("adbhid_node_close", [NodeP, c.POINTER(CommitTimeouts)], c.c_int32, "Closes a Node.")
     declare("adbhid_node_id", [NodeP], c.c_uint16, "The library's number for a Node: from 1, unique on its Device, never reused while the Device is open.")
     declare("adbhid_node_poll_output", [NodeP, c.POINTER(OutputEvent), c.POINTER(c.c_uint8), c.c_size_t], c.c_int32, "Takes the oldest event the device side of the Node has produced: an Output report (LEDs, rumble), a SET_REPORT, or an open or close of the input device.")
-    declare("adbhid_node_set_feature_answer", [NodeP, c.c_uint32, c.POINTER(c.c_uint8), c.c_size_t, c.c_uint32], c.c_int32, "Sets what the phone's GET_REPORT of one Feature report is answered with, on the uhid device of the Node.")
+    declare("adbhid_node_set_rule_data", [NodeP, c.c_uint32, c.POINTER(c.c_uint8), c.c_size_t, c.c_uint32], c.c_int32, "Changes the bytes of ANSWER rule number rule_index of the Node's rules (the order of its placement), to at most 4096 bytes.")
+    declare("adbhid_node_reply", [NodeP, c.c_uint32, c.c_int32, c.POINTER(c.c_uint8), c.c_size_t, c.c_uint32], c.c_int32, "Answers the request an ASK rule holds, the one whose event (adbhid_node_poll_output) carried token.")
     declare("adbhid_node_manifest", [NodeP, c.POINTER(CapabilityManifest)], c.c_int32, "What a Node sends.")
     declare("adbhid_node_submit", [NodeP, c.c_uint32], c.c_int32, "Queues the Node's current state as a report.")
     declare("adbhid_node_submit_blocking", [NodeP, c.c_uint32], c.c_int32, "Sends reports until the Node's state has been delivered.")
@@ -828,7 +852,7 @@ __all__ += [
     "LinuxHidPolicy",
     "DeviceOptions",
     "Identity",
-    "FeatureAnswer",
+    "ControlRule",
     "OutputEvent",
     "NodePlacement",
     "CommitTimeouts",

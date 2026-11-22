@@ -3,8 +3,10 @@
 /*
  * adbhid_agent: runs on the Android device, started by the host library over adb. It reads
  * frames from stdin (proto/adbhid_frames.h) and does one write() to /dev/uhid per report.
- * It does not look inside reports and does not time anything. When stdin ends it destroys
- * every device it made and exits; nothing stays behind.
+ * It does not look inside reports. The phone's GET_REPORT and SET_REPORT are decided by the
+ * rules the host gave (ANSWER, ACCEPT, ASK, STALL); an ASK is held until the host replies or its
+ * timeout passes. When stdin ends it destroys every device it made and exits; nothing stays
+ * behind.
  *
  * Usage: adbhid_agent [--uhid PATH]   (PATH defaults to /dev/uhid; "unix:PATH" connects a
  *                                      SOCK_SEQPACKET socket instead, for tests only)
@@ -23,6 +25,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <linux/uhid.h>
@@ -33,19 +36,36 @@
 #endif
 
 #define STDIN_BUFFER_BYTES (4U * (ADBHID_FRAME_MAX_LENGTH + 2U))
-#define MAX_FEATURES 16U
 
-struct feature {
+struct rule {
+    uint8_t direction; /* ADBHID_FRAME_DIR_* */
+    uint8_t report_type;
+    uint8_t match_report_id;
     uint8_t report_id;
+    uint8_t action;
+    uint8_t when_late;
+    uint16_t timeout_ms;
     uint16_t length;
     uint8_t* bytes;
 };
 
+/* A request the kernel is waiting on while the host decides. */
+struct held {
+    bool used;
+    bool is_get;
+    uint8_t token;
+    uint8_t when_late;
+    uint32_t uhid_id;
+    int64_t deadline_ms;
+};
+
 struct node {
-    int fd; /* -1 when the slot is free or only holds feature answers */
+    int fd; /* -1 when the slot is free or only holds rules */
     bool created;
-    uint8_t feature_count;
-    struct feature features[MAX_FEATURES];
+    uint8_t rule_count;
+    uint8_t next_token;
+    struct rule rules[ADBHID_AGENT_MAX_RULES];
+    struct held held[ADBHID_AGENT_MAX_HELD];
 };
 
 static struct node g_nodes[ADBHID_AGENT_MAX_NODES];
@@ -54,6 +74,12 @@ static uint8_t g_stdin_buffer[STDIN_BUFFER_BYTES];
 static size_t g_stdin_used;
 /* One uhid event is built here; only the bytes a request needs are written. */
 static struct uhid_event g_event;
+
+static int64_t now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
 
 static bool write_all(int fd, const uint8_t* data, size_t length) {
     while (length > 0U) {
@@ -116,12 +142,13 @@ static int open_uhid(void) {
     return open(g_uhid_path, O_RDWR | O_CLOEXEC);
 }
 
-static void clear_features(struct node* node) {
-    for (uint8_t i = 0U; i < node->feature_count; ++i) {
-        free(node->features[i].bytes);
-        node->features[i].bytes = NULL;
+static void clear_rules(struct node* node) {
+    for (uint8_t i = 0U; i < node->rule_count; ++i) {
+        free(node->rules[i].bytes);
+        node->rules[i].bytes = NULL;
     }
-    node->feature_count = 0U;
+    node->rule_count = 0U;
+    memset(node->held, 0, sizeof(node->held));
 }
 
 static void destroy_node(struct node* node) {
@@ -134,7 +161,7 @@ static void destroy_node(struct node* node) {
         node->fd = -1;
     }
     node->created = false;
-    clear_features(node);
+    clear_rules(node);
 }
 
 static void handle_hello_probe(uint32_t* probe_errno) {
@@ -209,38 +236,40 @@ static uint32_t handle_create(struct node* node, const adbhid_frame* frame) {
     return 0U;
 }
 
-/* The answers may be replaced at any time, before or after CREATE. */
-static uint32_t handle_feature(struct node* node, const adbhid_frame* frame) {
-    if (frame->data_length < ADBHID_FEATURE_FIXED_BYTES) {
+/* A rule may be put or replaced at any time, before or after CREATE. */
+static uint32_t handle_rule(struct node* node, const adbhid_frame* frame) {
+    if (frame->data_length < ADBHID_RULE_FIXED_BYTES) {
         return (uint32_t)EPROTO;
     }
-    const uint16_t length = adbhid_get_u16(frame->data + 2);
-    if (frame->data_length != ADBHID_FEATURE_FIXED_BYTES + (size_t)length) {
+    const uint8_t* body = frame->data;
+    const uint16_t length = adbhid_get_u16(body + 10);
+    if (frame->data_length != ADBHID_RULE_FIXED_BYTES + (size_t)length) {
         return (uint32_t)EPROTO;
     }
-    const uint8_t report_id = frame->data[0];
-    struct feature* slot = NULL;
-    for (uint8_t i = 0U; i < node->feature_count; ++i) {
-        if (node->features[i].report_id == report_id) {
-            slot = &node->features[i];
-            free(slot->bytes);
-            slot->bytes = NULL;
-        }
+    const uint8_t index = body[0];
+    if (index > node->rule_count || index >= ADBHID_AGENT_MAX_RULES) {
+        return (uint32_t)(index > node->rule_count ? EINVAL : ENOSPC);
     }
-    if (slot == NULL) {
-        if (node->feature_count >= MAX_FEATURES) {
-            return (uint32_t)ENOSPC;
-        }
-        slot = &node->features[node->feature_count++];
-    }
-    slot->report_id = report_id;
-    slot->length = length;
-    slot->bytes = (uint8_t*)malloc(length == 0U ? 1U : length);
-    if (slot->bytes == NULL) {
-        --node->feature_count;
+    uint8_t* bytes = (uint8_t*)malloc(length == 0U ? 1U : length);
+    if (bytes == NULL) {
         return (uint32_t)ENOMEM;
     }
-    memcpy(slot->bytes, frame->data + ADBHID_FEATURE_FIXED_BYTES, length);
+    memcpy(bytes, body + ADBHID_RULE_FIXED_BYTES, length);
+    struct rule* slot = &node->rules[index];
+    if (index == node->rule_count) {
+        ++node->rule_count;
+    } else {
+        free(slot->bytes);
+    }
+    slot->direction = body[1];
+    slot->report_type = body[2];
+    slot->match_report_id = body[3];
+    slot->report_id = body[4];
+    slot->action = body[5];
+    slot->when_late = body[6];
+    slot->timeout_ms = adbhid_get_u16(body + 8);
+    slot->length = length;
+    slot->bytes = bytes;
     return 0U;
 }
 
@@ -260,6 +289,8 @@ static void handle_input(struct node* node, uint8_t index, const adbhid_frame* f
     }
 }
 
+static void handle_reply(struct node* node, const adbhid_frame* frame);
+
 static bool handle_frame(const adbhid_frame* frame) {
     if (frame->node >= ADBHID_AGENT_MAX_NODES) {
         return false; /* a node number outside the table: the stream is wrong */
@@ -272,9 +303,12 @@ static bool handle_frame(const adbhid_frame* frame) {
     case ADBHID_FRAME_CREATE:
         return send_status(ADBHID_FRAME_STATUS, ADBHID_FRAME_CREATE, frame->node,
                            handle_create(node, frame));
-    case ADBHID_FRAME_FEATURE:
-        return send_status(ADBHID_FRAME_STATUS, ADBHID_FRAME_FEATURE, frame->node,
-                           handle_feature(node, frame));
+    case ADBHID_FRAME_RULE:
+        return send_status(ADBHID_FRAME_STATUS, ADBHID_FRAME_RULE, frame->node,
+                           handle_rule(node, frame));
+    case ADBHID_FRAME_REPLY:
+        handle_reply(node, frame);
+        return true;
     case ADBHID_FRAME_DESTROY: {
         const uint32_t error = node->created ? 0U : (uint32_t)ENOENT;
         destroy_node(node);
@@ -283,6 +317,195 @@ static bool handle_frame(const adbhid_frame* frame) {
     default:
         return false;
     }
+}
+
+static const struct rule* find_rule(const struct node* node, uint8_t direction, uint8_t type,
+                                    uint8_t report_id) {
+    for (uint8_t i = 0U; i < node->rule_count; ++i) {
+        const struct rule* rule = &node->rules[i];
+        if (rule->direction == direction &&
+            (rule->report_type == ADBHID_RULE_ANY_TYPE || rule->report_type == type) &&
+            (rule->match_report_id == 0U || rule->report_id == report_id)) {
+            return rule;
+        }
+    }
+    return NULL;
+}
+
+/* The kernel waits 5 seconds for each of these (UHID_GET_REPORT, UHID_SET_REPORT). */
+static void reply_get(struct node* node, uint32_t id, bool ok, const uint8_t* data, size_t size) {
+    struct uhid_event reply;
+    memset(&reply, 0, sizeof(reply));
+    reply.type = UHID_GET_REPORT_REPLY;
+    reply.u.get_report_reply.id = id;
+    if (!ok) {
+        reply.u.get_report_reply.err = EIO;
+    } else {
+        if (size > UHID_DATA_MAX) {
+            size = UHID_DATA_MAX;
+        }
+        reply.u.get_report_reply.size = (uint16_t)size;
+        memcpy(reply.u.get_report_reply.data, data, size);
+    }
+    (void)!write(node->fd, &reply, sizeof(reply));
+}
+
+static void reply_set(struct node* node, uint32_t id, bool ok) {
+    struct uhid_event reply;
+    memset(&reply, 0, sizeof(reply));
+    reply.type = UHID_SET_REPORT_REPLY;
+    reply.u.set_report_reply.id = id;
+    reply.u.set_report_reply.err = ok ? 0U : EIO;
+    (void)!write(node->fd, &reply, sizeof(reply));
+}
+
+/* Holds a request until the host replies or the rule's timeout passes. Returns its token, or 0
+ * when nothing could be held (the caller then stalls the request). */
+static uint8_t hold_request(struct node* node, bool is_get, uint32_t uhid_id,
+                            const struct rule* rule) {
+    for (uint8_t i = 0U; i < ADBHID_AGENT_MAX_HELD; ++i) {
+        struct held* slot = &node->held[i];
+        if (slot->used) {
+            continue;
+        }
+        uint8_t token = 0U;
+        for (unsigned attempt = 0U; attempt < 255U && token == 0U; ++attempt) {
+            node->next_token = (uint8_t)(node->next_token == 255U ? 1U : node->next_token + 1U);
+            bool free_token = true;
+            for (uint8_t j = 0U; j < ADBHID_AGENT_MAX_HELD; ++j) {
+                free_token =
+                    free_token && !(node->held[j].used && node->held[j].token == node->next_token);
+            }
+            token = free_token ? node->next_token : 0U;
+        }
+        if (token == 0U) {
+            return 0U;
+        }
+        slot->used = true;
+        slot->is_get = is_get;
+        slot->token = token;
+        slot->uhid_id = uhid_id;
+        slot->when_late = rule->when_late;
+        slot->deadline_ms = now_ms() + (int64_t)rule->timeout_ms;
+        return token;
+    }
+    return 0U;
+}
+
+/* The GET_REPORT of the phone, decided by the first rule that matches. */
+static void handle_get_report(uint8_t index, struct node* node, const struct uhid_event* event) {
+    const uint8_t type = event->u.get_report.rtype;
+    const uint8_t number = event->u.get_report.rnum;
+    const uint32_t id = event->u.get_report.id;
+    const struct rule* rule = find_rule(node, ADBHID_FRAME_DIR_GET, type, number);
+    uint8_t token = 0U;
+    if (rule != NULL && rule->action == ADBHID_FRAME_RULE_ANSWER) {
+        reply_get(node, id, true, rule->bytes, rule->length);
+        return;
+    }
+    if (rule != NULL && rule->action == ADBHID_FRAME_RULE_ASK) {
+        token = hold_request(node, true, id, rule);
+    }
+    if (token == 0U) {
+        reply_get(node, id, false, NULL, 0U);
+        return;
+    }
+    const uint8_t body[ADBHID_OUTPUT_FIXED_BYTES] = {ADBHID_FRAME_OUT_GET_REPORT, type, number,
+                                                     token};
+    (void)send_frame(ADBHID_FRAME_OUTPUT, index, body, sizeof(body));
+}
+
+static void handle_set_report(uint8_t index, struct node* node, const struct uhid_event* event) {
+    const uint8_t type = event->u.set_report.rtype;
+    const uint8_t number = event->u.set_report.rnum;
+    const uint32_t id = event->u.set_report.id;
+    const size_t size =
+        event->u.set_report.size > UHID_DATA_MAX ? UHID_DATA_MAX : event->u.set_report.size;
+    const struct rule* rule = find_rule(node, ADBHID_FRAME_DIR_SET, type, number);
+    uint8_t token = 0U;
+    if (rule != NULL && rule->action == ADBHID_FRAME_RULE_ACCEPT) {
+        reply_set(node, id, true);
+    } else {
+        if (rule != NULL && rule->action == ADBHID_FRAME_RULE_ASK) {
+            token = hold_request(node, false, id, rule);
+        }
+        if (token == 0U) {
+            reply_set(node, id, false);
+            return; /* stalled: the host is not told of data it refused */
+        }
+    }
+    uint8_t body[ADBHID_OUTPUT_FIXED_BYTES + UHID_DATA_MAX];
+    body[0] = ADBHID_FRAME_OUT_SET_REPORT;
+    body[1] = type;
+    body[2] = number;
+    body[3] = token;
+    memcpy(body + ADBHID_OUTPUT_FIXED_BYTES, event->u.set_report.data, size);
+    (void)send_frame(ADBHID_FRAME_OUTPUT, index, body, ADBHID_OUTPUT_FIXED_BYTES + size);
+}
+
+/* The host's answer to a held request. A token that is not held (late, or wrong) is ignored. */
+static void handle_reply(struct node* node, const adbhid_frame* frame) {
+    if (frame->data_length < ADBHID_REPLY_FIXED_BYTES) {
+        return;
+    }
+    const uint8_t token = frame->data[0];
+    const uint8_t action = frame->data[1];
+    const size_t length = adbhid_get_u16(frame->data + 2);
+    if (frame->data_length != ADBHID_REPLY_FIXED_BYTES + length || !node->created) {
+        return;
+    }
+    for (uint8_t i = 0U; i < ADBHID_AGENT_MAX_HELD; ++i) {
+        struct held* slot = &node->held[i];
+        if (!slot->used || slot->token != token) {
+            continue;
+        }
+        slot->used = false;
+        const bool ok = action == ADBHID_FRAME_REPLY_ANSWER;
+        if (action == ADBHID_FRAME_REPLY_DROP) {
+            return;
+        }
+        if (slot->is_get) {
+            reply_get(node, slot->uhid_id, ok, frame->data + ADBHID_REPLY_FIXED_BYTES, length);
+        } else {
+            reply_set(node, slot->uhid_id, ok);
+        }
+        return;
+    }
+}
+
+/* The ASK requests whose time has passed get what their rule said to do when late. */
+static void expire_held(struct node* node, int64_t now) {
+    for (uint8_t i = 0U; i < ADBHID_AGENT_MAX_HELD; ++i) {
+        struct held* slot = &node->held[i];
+        if (slot->used && slot->deadline_ms <= now) {
+            slot->used = false;
+            if (slot->when_late == ADBHID_FRAME_LATE_DROP) {
+                continue;
+            }
+            if (slot->is_get) {
+                reply_get(node, slot->uhid_id, false, NULL, 0U);
+            } else {
+                reply_set(node, slot->uhid_id, false);
+            }
+        }
+    }
+}
+
+/* Milliseconds until the first held request is late, or -1 when none is held. */
+static int next_deadline_ms(int64_t now) {
+    int64_t soonest = -1;
+    for (size_t n = 0U; n < ADBHID_AGENT_MAX_NODES; ++n) {
+        if (g_nodes[n].fd < 0) {
+            continue;
+        }
+        for (uint8_t i = 0U; i < ADBHID_AGENT_MAX_HELD; ++i) {
+            const struct held* slot = &g_nodes[n].held[i];
+            if (slot->used && (soonest < 0 || slot->deadline_ms - now < soonest)) {
+                soonest = slot->deadline_ms - now;
+            }
+        }
+    }
+    return soonest < 0 ? -1 : (int)(soonest < 0 ? 0 : soonest);
 }
 
 /* Events of one uhid device: answered or forwarded. */
@@ -312,46 +535,24 @@ static void handle_uhid_event(uint8_t index, struct node* node) {
     }
     case UHID_OPEN:
     case UHID_CLOSE:
-        body[0] = event.type == UHID_OPEN ? ADBHID_FRAME_OUT_OPEN : ADBHID_FRAME_OUT_CLOSE;
-        body[1] = body[2] = body[3] = 0U;
+    case UHID_START:
+    case UHID_STOP:
+        body[0] = event.type == UHID_OPEN    ? ADBHID_FRAME_OUT_OPEN
+                  : event.type == UHID_CLOSE ? ADBHID_FRAME_OUT_CLOSE
+                  : event.type == UHID_START ? ADBHID_FRAME_OUT_START
+                                             : ADBHID_FRAME_OUT_STOP;
+        body[1] = event.type == UHID_START ? (uint8_t)event.u.start.dev_flags : 0U;
+        body[2] = body[3] = 0U;
         (void)send_frame(ADBHID_FRAME_OUTPUT, index, body, ADBHID_OUTPUT_FIXED_BYTES);
         break;
-    case UHID_GET_REPORT: {
-        struct uhid_event reply;
-        memset(&reply, 0, sizeof(reply));
-        reply.type = UHID_GET_REPORT_REPLY;
-        reply.u.get_report_reply.id = event.u.get_report.id;
-        reply.u.get_report_reply.err = ENOENT; /* no answer declared for this report */
-        for (uint8_t i = 0U; i < node->feature_count; ++i) {
-            if (node->features[i].report_id == event.u.get_report.rnum) {
-                reply.u.get_report_reply.err = 0U;
-                reply.u.get_report_reply.size = node->features[i].length;
-                memcpy(reply.u.get_report_reply.data, node->features[i].bytes,
-                       node->features[i].length);
-            }
-        }
-        (void)!write(node->fd, &reply, sizeof(reply));
+    case UHID_GET_REPORT:
+        handle_get_report(index, node, &event);
         break;
-    }
-    case UHID_SET_REPORT: {
-        struct uhid_event reply;
-        memset(&reply, 0, sizeof(reply));
-        reply.type = UHID_SET_REPORT_REPLY;
-        reply.u.set_report_reply.id = event.u.set_report.id;
-        reply.u.set_report_reply.err = 0U;
-        (void)!write(node->fd, &reply, sizeof(reply));
-        const size_t size =
-            event.u.set_report.size > UHID_DATA_MAX ? UHID_DATA_MAX : event.u.set_report.size;
-        body[0] = ADBHID_FRAME_OUT_SET_REPORT;
-        body[1] = event.u.set_report.rtype;
-        body[2] = event.u.set_report.rnum;
-        body[3] = 0U;
-        memcpy(body + ADBHID_OUTPUT_FIXED_BYTES, event.u.set_report.data, size);
-        (void)send_frame(ADBHID_FRAME_OUTPUT, index, body, ADBHID_OUTPUT_FIXED_BYTES + size);
+    case UHID_SET_REPORT:
+        handle_set_report(index, node, &event);
         break;
-    }
     default:
-        break; /* START and STOP carry nothing the host needs */
+        break;
     }
 }
 
@@ -392,7 +593,7 @@ int main(int argc, char** argv) {
                 owners[count++] = i;
             }
         }
-        if (poll(fds, (nfds_t)count, -1) < 0) {
+        if (poll(fds, (nfds_t)count, next_deadline_ms(now_ms())) < 0) {
             if (errno == EINTR) {
                 continue;
             }
@@ -403,6 +604,12 @@ int main(int argc, char** argv) {
             if ((fds[i].revents & (POLLIN | POLLHUP | POLLERR)) != 0 &&
                 g_nodes[owners[i]].fd >= 0) {
                 handle_uhid_event(owners[i], &g_nodes[owners[i]]);
+            }
+        }
+        const int64_t now = now_ms();
+        for (size_t i = 0U; i < ADBHID_AGENT_MAX_NODES; ++i) {
+            if (g_nodes[i].fd >= 0) {
+                expire_held(&g_nodes[i], now);
             }
         }
         if ((fds[0].revents & (POLLIN | POLLHUP | POLLERR)) == 0) {

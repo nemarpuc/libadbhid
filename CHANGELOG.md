@@ -9,15 +9,28 @@ is dated and states whether the release was verified on hardware.
 ### Added
 
 - A raw descriptor may declare Output and Feature items: `requires_output` and `requires_feature_response` in
-  `adbhid_raw_options` accept them (libmimusb's design). Output reports reach `adbhid_node_poll_output`, and the new
-  `adbhid_node_set_feature_answer` sets the answer to the phone's `GET_REPORT` at any time while the Node is open
-  (also in the C++, Python, C# and Rust bindings). Generated profiles are unchanged and declare Input items only.
+  `adbhid_raw_options` accept them (libmimusb's design). Output reports reach `adbhid_node_poll_output`. Generated
+  profiles are unchanged and declare Input items only.
+- Control rules decide the phone's `GET_REPORT` and `SET_REPORT` the way libmimusb's control rules decide a control
+  request (`adbhid_control_rule`, in `adbhid_node_placement.rules`): `ANSWER` replies with bytes the agent holds,
+  `ACCEPT` replies with success and passes the data on, `ASK` holds the request until `adbhid_node_reply` answers it
+  (the event carries a `token`; `timeout_ms` is 1 to 5000 and `when_late` says what happens after it), `STALL`
+  replies with an error. A rule matches a direction, optionally a report type and a Report ID; the first match
+  decides and a request no rule matches is refused. `adbhid_node_set_rule_data` changes an `ANSWER` rule's bytes at
+  any time. The C++, Python, C# and Rust bindings have both calls.
+- `adbhid_node_poll_output` also returns `ADBHID_OUTPUT_GET_REPORT` (a held `GET_REPORT`), `ADBHID_OUTPUT_START` and
+  `ADBHID_OUTPUT_STOP` (the kernel bound or unbound the device).
 - `adbhid_report_type` names the uhid report type of an output event.
 - Example `adbhid_verify_raw_leds`: a raw keyboard whose Caps Lock LED comes back as an Output report.
 
 ### Changed
 
-- The agent accepts `FEATURE` frames after `CREATE`.
+- Frame version 2: `FEATURE` became `RULE` (one control rule, put at an index of the agent's table of 16, before or
+  after `CREATE`), `REPLY` is new, and the `OUTPUT` frame carries the token of a held request. An agent of version 1
+  is `ADBHID_ERR_AGENT_VERSION`.
+- A `SET_REPORT` the phone sends is no longer acknowledged by default: with no rule that accepts or asks, it is
+  refused. Nothing is answered that the program did not say to answer.
+- `adbhid_output_event.reserved` is now `token`; `adbhid_node_placement.features` is `rules`.
 - `adbhid_spec_create_raw` no longer judges the descriptor. It reads item boundaries (short and long items) and
   works out the wire length of each report, and refuses only what it cannot represent: an item that runs past the
   end, a Report ID outside 1-255 or after unnumbered data, an arithmetic overflow, a table that does not match the

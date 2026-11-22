@@ -652,11 +652,21 @@ void Device::handle_frame_locked(const std::uint8_t* bytes, const std::size_t le
             case ADBHID_FRAME_OUT_CLOSE:
                 event.kind = ADBHID_OUTPUT_CLOSE;
                 break;
+            case ADBHID_FRAME_OUT_GET_REPORT:
+                event.kind = ADBHID_OUTPUT_GET_REPORT;
+                break;
+            case ADBHID_FRAME_OUT_START:
+                event.kind = ADBHID_OUTPUT_START;
+                break;
+            case ADBHID_FRAME_OUT_STOP:
+                event.kind = ADBHID_OUTPUT_STOP;
+                break;
             default:
                 return;
             }
             event.report_type = data[1];
             event.report_id = data[2];
+            event.token = data[3];
             try {
                 event.data.assign(data + ADBHID_OUTPUT_FIXED_BYTES, data + data_length);
                 Queue& queue = queues_[node];
@@ -832,7 +842,7 @@ adbhid_result Device::wait_status(const std::uint8_t request, const std::uint8_t
 }
 
 adbhid_result Device::register_hid(const std::uint16_t hid_id, const Identity& identity,
-                                   const std::vector<FeatureAnswer>& features,
+                                   const std::vector<ControlRule>& rules,
                                    const std::uint8_t* descriptor,
                                    const std::size_t descriptor_length,
                                    const std::uint32_t control_timeout_ms) noexcept {
@@ -858,8 +868,8 @@ adbhid_result Device::register_hid(const std::uint16_t hid_id, const Identity& i
         status_.valid = false;
         queues_[node] = Queue{};
     }
-    for (const FeatureAnswer& answer : features) {
-        const adbhid_result result = send_feature(node, hid_id, answer, control_timeout_ms);
+    for (std::size_t i = 0U; i < rules.size(); ++i) {
+        const adbhid_result result = send_rule(node, hid_id, i, rules[i], control_timeout_ms);
         if (result != ADBHID_OK) {
             static_cast<void>(
                 write_frame(ADBHID_FRAME_DESTROY, node, nullptr, 0U, control_timeout_ms));
@@ -908,62 +918,110 @@ adbhid_result Device::register_hid(const std::uint16_t hid_id, const Identity& i
     return ADBHID_OK;
 }
 
-adbhid_result Device::send_feature(const std::uint8_t node, const std::uint16_t hid_id,
-                                   const FeatureAnswer& answer,
-                                   const std::uint32_t control_timeout_ms) noexcept {
-    if (answer.bytes.size() > ADBHID_FRAME_MAX_DATA) {
-        record_error(ADBHID_ERR_OVERFLOW, 0, ADBHID_FRAME_FEATURE, hid_id);
+adbhid_result Device::send_rule(const std::uint8_t node, const std::uint16_t hid_id,
+                                const std::size_t index, const ControlRule& rule,
+                                const std::uint32_t control_timeout_ms) noexcept {
+    if (rule.bytes.size() > ADBHID_FRAME_MAX_DATA || index >= ADBHID_AGENT_MAX_RULES) {
+        record_error(ADBHID_ERR_OVERFLOW, 0, ADBHID_FRAME_RULE, hid_id);
         return ADBHID_ERR_OVERFLOW;
     }
     std::vector<std::uint8_t> body;
     try {
-        body.resize(ADBHID_FEATURE_FIXED_BYTES + answer.bytes.size());
+        body.resize(ADBHID_RULE_FIXED_BYTES + rule.bytes.size());
     } catch (...) {
         record_error(ADBHID_ERR_INTERNAL);
         return ADBHID_ERR_INTERNAL;
     }
-    body[0] = answer.report_id;
-    adbhid_put_u16(body.data() + 2, static_cast<std::uint16_t>(answer.bytes.size()));
-    if (!answer.bytes.empty()) {
-        std::memcpy(body.data() + ADBHID_FEATURE_FIXED_BYTES, answer.bytes.data(),
-                    answer.bytes.size());
+    body[0] = static_cast<std::uint8_t>(index);
+    body[1] = rule.direction;
+    body[2] = rule.report_type;
+    body[3] = rule.match_report_id;
+    body[4] = rule.report_id;
+    body[5] = rule.action;
+    body[6] = rule.when_late;
+    body[7] = 0U;
+    adbhid_put_u16(body.data() + 8, rule.timeout_ms);
+    adbhid_put_u16(body.data() + 10, static_cast<std::uint16_t>(rule.bytes.size()));
+    if (!rule.bytes.empty()) {
+        std::memcpy(body.data() + ADBHID_RULE_FIXED_BYTES, rule.bytes.data(), rule.bytes.size());
     }
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         status_.valid = false;
     }
     adbhid_result result =
-        write_frame(ADBHID_FRAME_FEATURE, node, body.data(), body.size(), control_timeout_ms);
+        write_frame(ADBHID_FRAME_RULE, node, body.data(), body.size(), control_timeout_ms);
     std::uint32_t error = 0U;
     if (result == ADBHID_OK) {
-        result = wait_status(ADBHID_FRAME_FEATURE, node, control_timeout_ms, &error);
+        result = wait_status(ADBHID_FRAME_RULE, node, control_timeout_ms, &error);
     }
     if (result == ADBHID_OK && error != 0U) {
-        record_error(ADBHID_ERR_STALL, static_cast<std::int32_t>(error), ADBHID_FRAME_FEATURE,
-                     hid_id);
+        record_error(ADBHID_ERR_STALL, static_cast<std::int32_t>(error), ADBHID_FRAME_RULE, hid_id);
         return ADBHID_ERR_STALL;
     }
     if (result != ADBHID_OK) {
-        record_error(result, 0, ADBHID_FRAME_FEATURE, hid_id);
+        record_error(result, 0, ADBHID_FRAME_RULE, hid_id);
     }
     return result;
 }
 
-adbhid_result Device::set_feature(const std::uint16_t hid_id, const FeatureAnswer& answer,
-                                  const std::uint32_t control_timeout_ms) noexcept {
-    int index = -1;
+adbhid_result Device::set_rule(const std::uint16_t hid_id, const std::size_t index,
+                               const ControlRule& rule,
+                               const std::uint32_t control_timeout_ms) noexcept {
+    int node = -1;
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         if (!present_) {
             return ADBHID_ERR_NO_DEVICE;
         }
-        index = node_index(hid_id);
+        node = node_index(hid_id);
     }
-    if (index < 0) {
-        record_error(ADBHID_ERR_NO_DEVICE, 0, ADBHID_FRAME_FEATURE, hid_id);
+    if (node < 0) {
+        record_error(ADBHID_ERR_NO_DEVICE, 0, ADBHID_FRAME_RULE, hid_id);
         return ADBHID_ERR_NO_DEVICE;
     }
-    return send_feature(static_cast<std::uint8_t>(index), hid_id, answer, control_timeout_ms);
+    return send_rule(static_cast<std::uint8_t>(node), hid_id, index, rule, control_timeout_ms);
+}
+
+adbhid_result Device::reply(const std::uint16_t hid_id, const std::uint8_t token,
+                            const std::uint8_t action, const std::uint8_t* data,
+                            const std::size_t length,
+                            const std::uint32_t send_timeout_ms) noexcept {
+    int node = -1;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (!present_) {
+            return ADBHID_ERR_NO_DEVICE;
+        }
+        node = node_index(hid_id);
+    }
+    if (node < 0) {
+        record_error(ADBHID_ERR_NO_DEVICE, 0, ADBHID_FRAME_REPLY, hid_id);
+        return ADBHID_ERR_NO_DEVICE;
+    }
+    if (length > ADBHID_FRAME_MAX_DATA) {
+        record_error(ADBHID_ERR_OVERFLOW, 0, ADBHID_FRAME_REPLY, hid_id);
+        return ADBHID_ERR_OVERFLOW;
+    }
+    std::vector<std::uint8_t> body;
+    try {
+        body.resize(ADBHID_REPLY_FIXED_BYTES + length);
+    } catch (...) {
+        record_error(ADBHID_ERR_INTERNAL);
+        return ADBHID_ERR_INTERNAL;
+    }
+    body[0] = token;
+    body[1] = action;
+    adbhid_put_u16(body.data() + 2, static_cast<std::uint16_t>(length));
+    if (length != 0U) {
+        std::memcpy(body.data() + ADBHID_REPLY_FIXED_BYTES, data, length);
+    }
+    const adbhid_result result = write_frame(ADBHID_FRAME_REPLY, static_cast<std::uint8_t>(node),
+                                             body.data(), body.size(), send_timeout_ms);
+    if (result != ADBHID_OK) {
+        record_error(result, 0, ADBHID_FRAME_REPLY, hid_id);
+    }
+    return result;
 }
 
 adbhid_result Device::unregister_hid(const std::uint16_t hid_id,

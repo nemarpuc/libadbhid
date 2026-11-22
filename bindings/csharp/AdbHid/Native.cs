@@ -91,7 +91,24 @@ public enum UsageSemantic : int
     NamedArray = 10,
 }
 
-public enum OutputKind : int { Report = 1, SetReport = 2, Open = 3, Close = 4 }
+public enum ControlDirection : int { GetReport = 1, SetReport = 2 }
+
+public enum ControlAction : int { Answer = 1, Accept = 2, Ask = 3, Stall = 4 }
+
+public enum ControlLateAction : int { Stall = 1, Drop = 2 }
+
+public enum ReplyAction : int { Answer = 1, Stall = 2, Drop = 3 }
+
+public enum OutputKind : int
+{
+    Report = 1,
+    SetReport = 2,
+    Open = 3,
+    Close = 4,
+    GetReport = 5,
+    Start = 6,
+    Stop = 7,
+}
 
 public enum ReportType : int { Feature = 0, Output = 1, Input = 2 }
 
@@ -181,13 +198,21 @@ public struct Identity
     public uint Reserved;
 }
 
-/// <summary>The answer to a HID GET_REPORT for one Report ID, given before the device exists so the agent can answer without a round trip.</summary>
+/// <summary>A request matches a rule when its direction is the rule's, its report type is the rule's (when match_report_type is 1) and its Report ID is the rule's (when match_report_id is 1).</summary>
 [StructLayout(LayoutKind.Sequential)]
-public struct FeatureAnswer
+public struct ControlRule
 {
+    public uint Direction;
+    public uint MatchReportType;
+    public uint ReportType;
+    public uint MatchReportId;
     public uint ReportId;
-    public uint Length;
+    public uint Action;
+    public uint TimeoutMs;
+    public uint WhenLate;
     public nint Bytes;
+    public uint Length;
+    public uint Reserved;
 }
 
 /// <summary>One event from the device side of a Node (adbhid_node_poll_output).</summary>
@@ -195,7 +220,7 @@ public struct FeatureAnswer
 public struct OutputEvent
 {
     public uint StructSize;
-    public uint Reserved;
+    public uint Token;
     public OutputKind Kind;
     public uint ReportType;
     public uint ReportId;
@@ -212,9 +237,9 @@ public struct NodePlacement
     public uint StructSize;
     public uint Reserved;
     public uint Registration;
-    public uint FeatureCount;
+    public uint RuleCount;
     public Identity Identity;
-    public nint Features;
+    public nint Rules;
 
     /// <summary>A zeroed structure with StructSize set, as the C *_init does.</summary>
     public static NodePlacement Init() => new() { StructSize = (uint)Marshal.SizeOf<NodePlacement>() };
@@ -571,6 +596,7 @@ public static class Native
     private const CallingConvention Call = CallingConvention.Cdecl;
 
     public const uint ADBHID_CONNECT_TIMEOUT_MS = 10000;
+    public const uint ADBHID_CONTROL_MAX_TIMEOUT_MS = 5000;
     public const uint ADBHID_CONTROL_TIMEOUT_MS = 2000;
     public const uint ADBHID_DRAIN_TIMEOUT_MS = 1000;
     public const uint ADBHID_SEND_TIMEOUT_MS = 500;
@@ -642,10 +668,24 @@ public static class Native
     public const int ADBHID_USAGE_LINEAR = 8;
     public const int ADBHID_USAGE_DYNAMIC_VALUE = 9;
     public const int ADBHID_USAGE_NAMED_ARRAY = 10;
+    public const int ADBHID_CONTROL_GET_REPORT = 1;
+    public const int ADBHID_CONTROL_SET_REPORT = 2;
+    public const int ADBHID_CONTROL_ANSWER = 1;
+    public const int ADBHID_CONTROL_ACCEPT = 2;
+    public const int ADBHID_CONTROL_ASK = 3;
+    public const int ADBHID_CONTROL_STALL = 4;
+    public const int ADBHID_LATE_STALL = 1;
+    public const int ADBHID_LATE_DROP = 2;
+    public const int ADBHID_REPLY_ANSWER = 1;
+    public const int ADBHID_REPLY_STALL = 2;
+    public const int ADBHID_REPLY_DROP = 3;
     public const int ADBHID_OUTPUT_REPORT = 1;
     public const int ADBHID_OUTPUT_SET_REPORT = 2;
     public const int ADBHID_OUTPUT_OPEN = 3;
     public const int ADBHID_OUTPUT_CLOSE = 4;
+    public const int ADBHID_OUTPUT_GET_REPORT = 5;
+    public const int ADBHID_OUTPUT_START = 6;
+    public const int ADBHID_OUTPUT_STOP = 7;
     public const int ADBHID_REPORT_TYPE_FEATURE = 0;
     public const int ADBHID_REPORT_TYPE_OUTPUT = 1;
     public const int ADBHID_REPORT_TYPE_INPUT = 2;
@@ -659,7 +699,7 @@ public static class Native
             ["adbhid_linux_hid_policy"] = typeof(LinuxHidPolicy),
             ["adbhid_device_options"] = typeof(DeviceOptions),
             ["adbhid_identity"] = typeof(Identity),
-            ["adbhid_feature_answer"] = typeof(FeatureAnswer),
+            ["adbhid_control_rule"] = typeof(ControlRule),
             ["adbhid_output_event"] = typeof(OutputEvent),
             ["adbhid_node_placement"] = typeof(NodePlacement),
             ["adbhid_commit_timeouts"] = typeof(CommitTimeouts),
@@ -690,6 +730,7 @@ public static class Native
         new Dictionary<string, long>
         {
             ["ADBHID_CONNECT_TIMEOUT_MS"] = 10000,
+            ["ADBHID_CONTROL_MAX_TIMEOUT_MS"] = 5000,
             ["ADBHID_CONTROL_TIMEOUT_MS"] = 2000,
             ["ADBHID_DRAIN_TIMEOUT_MS"] = 1000,
             ["ADBHID_SEND_TIMEOUT_MS"] = 500,
@@ -761,10 +802,24 @@ public static class Native
             ["ADBHID_USAGE_LINEAR"] = 8,
             ["ADBHID_USAGE_DYNAMIC_VALUE"] = 9,
             ["ADBHID_USAGE_NAMED_ARRAY"] = 10,
+            ["ADBHID_CONTROL_GET_REPORT"] = 1,
+            ["ADBHID_CONTROL_SET_REPORT"] = 2,
+            ["ADBHID_CONTROL_ANSWER"] = 1,
+            ["ADBHID_CONTROL_ACCEPT"] = 2,
+            ["ADBHID_CONTROL_ASK"] = 3,
+            ["ADBHID_CONTROL_STALL"] = 4,
+            ["ADBHID_LATE_STALL"] = 1,
+            ["ADBHID_LATE_DROP"] = 2,
+            ["ADBHID_REPLY_ANSWER"] = 1,
+            ["ADBHID_REPLY_STALL"] = 2,
+            ["ADBHID_REPLY_DROP"] = 3,
             ["ADBHID_OUTPUT_REPORT"] = 1,
             ["ADBHID_OUTPUT_SET_REPORT"] = 2,
             ["ADBHID_OUTPUT_OPEN"] = 3,
             ["ADBHID_OUTPUT_CLOSE"] = 4,
+            ["ADBHID_OUTPUT_GET_REPORT"] = 5,
+            ["ADBHID_OUTPUT_START"] = 6,
+            ["ADBHID_OUTPUT_STOP"] = 7,
             ["ADBHID_REPORT_TYPE_FEATURE"] = 0,
             ["ADBHID_REPORT_TYPE_OUTPUT"] = 1,
             ["ADBHID_REPORT_TYPE_INPUT"] = 2,
@@ -923,9 +978,12 @@ public static class Native
     /// <summary>Takes the oldest event the device side of the Node has produced: an Output report (LEDs, rumble), a SET_REPORT, or an open or close of the input device.</summary>
     [DllImport(Library, EntryPoint = "adbhid_node_poll_output", ExactSpelling = true, CallingConvention = Call)]
     public static extern Result NodePollOutput(nint node, nint @event, nint buffer, nuint capacity);
-    /// <summary>Sets what the phone's GET_REPORT of one Feature report is answered with, on the uhid device of the Node.</summary>
-    [DllImport(Library, EntryPoint = "adbhid_node_set_feature_answer", ExactSpelling = true, CallingConvention = Call)]
-    public static extern Result NodeSetFeatureAnswer(nint node, uint reportId, nint bytes, nuint length, uint controlTimeoutMs);
+    /// <summary>Changes the bytes of ANSWER rule number rule_index of the Node's rules (the order of its placement), to at most 4096 bytes.</summary>
+    [DllImport(Library, EntryPoint = "adbhid_node_set_rule_data", ExactSpelling = true, CallingConvention = Call)]
+    public static extern Result NodeSetRuleData(nint node, uint ruleIndex, nint bytes, nuint length, uint controlTimeoutMs);
+    /// <summary>Answers the request an ASK rule holds, the one whose event (adbhid_node_poll_output) carried token.</summary>
+    [DllImport(Library, EntryPoint = "adbhid_node_reply", ExactSpelling = true, CallingConvention = Call)]
+    public static extern Result NodeReply(nint node, uint token, ReplyAction action, nint bytes, nuint length, uint sendTimeoutMs);
     /// <summary>What a Node sends.</summary>
     [DllImport(Library, EntryPoint = "adbhid_node_manifest", ExactSpelling = true, CallingConvention = Call)]
     public static extern Result NodeManifest(nint node, ref CapabilityManifest manifest);

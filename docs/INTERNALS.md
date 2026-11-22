@@ -111,7 +111,7 @@ and are never reused while the Device lives. The transport maps a number to one 
 agent's 64 node slots (`node_hid_`); a free slot is the lowest unused index, and none free is
 `ADBHID_ERR_OVERFLOW`.
 
-`Device::register_hid` sends the `FEATURE` frames and then the `CREATE` frame, then waits
+`Device::register_hid` sends the `RULE` frames and then the `CREATE` frame, then waits
 in `wait_status` for the `STATUS` with the same node, for at most `control_timeout_ms`. A
 nonzero errno in it is `ADBHID_ERR_STALL` with the errno as native status. If the wait times
 out, a best-effort `DESTROY` follows, since the device may have been created. The Node is published
@@ -123,9 +123,11 @@ only after success.
 descriptor for each node, and nothing else. It reads frames from standard input
 into a buffer, handles each (`CREATE` opens `/dev/uhid` and writes `UHID_CREATE2`; `INPUT` writes
 `UHID_INPUT2`; `DESTROY` writes `UHID_DESTROY` and closes), and turns every event it reads from a uhid
-descriptor into an `OUTPUT` frame, except `UHID_GET_REPORT`, which it answers itself from the
-`FEATURE` table of that node (an unknown Report ID is answered with an error status, so the system's
-request does not time out). Standard input at end of file, or `SIGPIPE` on standard output,
+descriptor into an `OUTPUT` frame, except `UHID_GET_REPORT` and `UHID_SET_REPORT`, which the first
+matching rule of that node's `RULE` table decides: it answers from the rule's bytes, accepts, refuses, or
+holds the request under a token until a `REPLY` frame comes or the rule's timeout passes (the next `poll(2)`
+timeout is the nearest deadline). A request no rule matches is refused, so the system's request does not
+time out. Standard input at end of file, or `SIGPIPE` on standard output,
 ends the loop; the exit path destroys every device. `tests/agent/test_agent.py` runs the
 real agent compiled for the host (`adbhid_agent_host`) against a Python stand-in for `/dev/uhid`.
 

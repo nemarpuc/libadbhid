@@ -111,18 +111,26 @@ class Identity(c.Structure):
     ]
 
 
-class FeatureAnswer(c.Structure):
+class ControlRule(c.Structure):
     _fields_ = [
+        ("direction", U32),
+        ("match_report_type", U32),
+        ("report_type", U32),
+        ("match_report_id", U32),
         ("report_id", U32),
-        ("length", U32),
+        ("action", U32),
+        ("timeout_ms", U32),
+        ("when_late", U32),
         ("bytes", U8_PTR),
+        ("length", U32),
+        ("reserved", U32),
     ]
 
 
 class OutputEvent(c.Structure):
     _fields_ = [
         ("struct_size", U32),
-        ("reserved", U32),
+        ("token", U32),
         ("kind", I32),
         ("report_type", U32),
         ("report_id", U32),
@@ -135,9 +143,9 @@ class NodePlacement(c.Structure):
         ("struct_size", U32),
         ("reserved", U32),
         ("registration", U32),
-        ("feature_count", U32),
+        ("rule_count", U32),
         ("identity", Identity),
-        ("features", c.POINTER(FeatureAnswer)),
+        ("rules", c.POINTER(ControlRule)),
     ]
 
 
@@ -461,7 +469,7 @@ GOLDEN_STRUCTS = {
     "adbhid_linux_hid_policy": LinuxHidPolicy,
     "adbhid_device_options": DeviceOptions,
     "adbhid_identity": Identity,
-    "adbhid_feature_answer": FeatureAnswer,
+    "adbhid_control_rule": ControlRule,
     "adbhid_output_event": OutputEvent,
     "adbhid_node_placement": NodePlacement,
     "adbhid_commit_timeouts": CommitTimeouts,
@@ -521,6 +529,21 @@ GOLDEN_CONSTANTS = {
     "ADBHID_OUTPUT_SET_REPORT": 2,
     "ADBHID_OUTPUT_OPEN": 3,
     "ADBHID_OUTPUT_CLOSE": 4,
+    "ADBHID_OUTPUT_GET_REPORT": 5,
+    "ADBHID_OUTPUT_START": 6,
+    "ADBHID_OUTPUT_STOP": 7,
+    "ADBHID_CONTROL_GET_REPORT": 1,
+    "ADBHID_CONTROL_SET_REPORT": 2,
+    "ADBHID_CONTROL_ANSWER": 1,
+    "ADBHID_CONTROL_ACCEPT": 2,
+    "ADBHID_CONTROL_ASK": 3,
+    "ADBHID_CONTROL_STALL": 4,
+    "ADBHID_LATE_STALL": 1,
+    "ADBHID_LATE_DROP": 2,
+    "ADBHID_REPLY_ANSWER": 1,
+    "ADBHID_REPLY_STALL": 2,
+    "ADBHID_REPLY_DROP": 3,
+    "ADBHID_CONTROL_MAX_TIMEOUT_MS": 5000,
     "ADBHID_REPORT_TYPE_FEATURE": 0,
     "ADBHID_REPORT_TYPE_OUTPUT": 1,
     "ADBHID_REPORT_TYPE_INPUT": 2,

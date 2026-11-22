@@ -3,7 +3,7 @@
 //! Context, Device and Node against the fake adb server (tests/fake_adbd/fake_adbd.py).
 //! ADBHID_FAKE_ADBD names fake_adbd.py; the library is linked as for any program. No phone is needed.
 
-use adbhid::{Context, Identity, OpenError};
+use adbhid::{Context, ControlRule, Identity, OpenError};
 use adbhid_sys as sys;
 use std::io::{BufRead, BufReader};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -87,13 +87,31 @@ fn owning_wrappers_open_send_and_release() {
             .unwrap();
         fake.wait_for("INPUT");
         assert!(keyboard.poll_output(64).unwrap().is_none());
-        // An answer can be given after the Node is open; a bad Report ID is the library's error.
-        keyboard
-            .set_feature_answer(5, &[5, 0xAA], sys::ADBHID_CONTROL_TIMEOUT_MS)
-            .unwrap();
+        // This Node has no rules, so there is no rule to change; the library says so.
         assert!(keyboard
-            .set_feature_answer(256, &[0], sys::ADBHID_CONTROL_TIMEOUT_MS)
+            .set_rule_data(0, &[5, 0xAA], sys::ADBHID_CONTROL_TIMEOUT_MS)
             .is_err());
+        assert!(keyboard
+            .reply(0, sys::ADBHID_REPLY_STALL, &[], sys::ADBHID_SEND_TIMEOUT_MS)
+            .is_err());
+        // A Node opened with an ANSWER rule can have its bytes changed later.
+        let answering = device
+            .keyboard(
+                &Default::default(),
+                &Identity::new("Answering").with_rule(ControlRule {
+                    direction: sys::ADBHID_CONTROL_GET_REPORT as u32,
+                    action: sys::ADBHID_CONTROL_ANSWER as u32,
+                    report_type: Some(sys::ADBHID_REPORT_TYPE_FEATURE as u32),
+                    report_id: Some(5),
+                    bytes: vec![5, 0xAA],
+                    timeout_ms: 0,
+                    when_late: 0,
+                }),
+            )
+            .expect("answering keyboard");
+        answering
+            .set_rule_data(0, &[5, 0xBB], sys::ADBHID_CONTROL_TIMEOUT_MS)
+            .unwrap();
         let mouse = device
             .mouse(&Default::default(), &Identity::new("Fake Mouse"))
             .expect("mouse");

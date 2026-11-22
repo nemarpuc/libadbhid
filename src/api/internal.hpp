@@ -372,9 +372,9 @@ struct adbhid_node {
     // The HID ID of the Node's registration while the phone has it, else 0 (staged or unapplied).
     std::uint16_t hid_id{};
     adb::detail::Registration* registration{};
-    // What the Node's placement gave: the identity of its uhid device and the GET_REPORT answers.
+    // What the Node's placement gave: the identity of its uhid device and its control rules.
     adb::transport::Identity identity;
-    std::vector<adb::transport::FeatureAnswer> features;
+    std::vector<adb::transport::ControlRule> rules;
     std::atomic<bool> transfer_inflight{false};
     std::atomic<std::uint32_t> completion_waiters{0U};
     std::mutex completion_mutex;

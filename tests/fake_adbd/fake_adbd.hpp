@@ -6,6 +6,8 @@
  * shell stream. It never runs the real agent; tests/agent covers that one. */
 #pragma once
 
+#include "adbhid_frames.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -32,9 +34,25 @@ struct Input {
     std::vector<std::uint8_t> bytes;
 };
 
-struct Feature {
+/* A RULE frame as the agent received it. */
+struct Rule {
     std::uint8_t node{};
+    std::uint8_t index{};
+    std::uint8_t direction{};
+    std::uint8_t report_type{};
+    std::uint8_t match_report_id{};
     std::uint8_t report_id{};
+    std::uint8_t action{};
+    std::uint8_t when_late{};
+    std::uint16_t timeout_ms{};
+    std::vector<std::uint8_t> bytes;
+};
+
+/* A REPLY frame as the agent received it. */
+struct Reply {
+    std::uint8_t node{};
+    std::uint8_t token{};
+    std::uint8_t action{};
     std::vector<std::uint8_t> bytes;
 };
 
@@ -43,7 +61,7 @@ struct PhoneConfig {
     std::string serial{"fake-serial"};
     std::string state{"device"};
     std::string abilist{"arm64-v8a,armeabi-v7a,armeabi"};
-    std::uint8_t agent_version{1U};
+    std::uint8_t agent_version{static_cast<std::uint8_t>(ADBHID_FRAME_VERSION)};
     std::uint8_t agent_sdk{36U};
     std::uint32_t uhid_errno{0U};     /* HELLO's errno: nonzero means /dev/uhid cannot be opened */
     std::uint32_t create_errno{0U};   /* STATUS errno for CREATE */
@@ -81,14 +99,16 @@ class Server final {
     std::vector<Created> created() const;
     std::vector<std::uint8_t> destroyed() const; /* node numbers, in order */
     std::vector<Input> inputs() const;
-    std::vector<Feature> features() const;
+    std::vector<Rule> rules() const;
+    std::vector<Reply> replies() const;
     std::size_t transport_requests() const;
     std::vector<std::string> shell_commands() const;
 
     /* ---- What the tests do ---- */
     /* Sends an OUTPUT frame (kind is adbhid_frame_output_kind) to the running agent. */
     bool push_output(std::uint8_t node, std::uint8_t kind, std::uint8_t report_type,
-                     std::uint8_t report_id, const std::vector<std::uint8_t>& bytes);
+                     std::uint8_t report_id, const std::vector<std::uint8_t>& bytes,
+                     std::uint8_t token = 0U);
     /* Sends an ERROR frame for node. */
     bool push_error(std::uint8_t node, std::uint8_t request_type, std::uint32_t error);
     /* Sends bytes the agent never would, to see the library refuse them. */
@@ -98,6 +118,7 @@ class Server final {
     /* Waits until pred-like conditions are true, polling; true when reached in time. */
     bool wait_inputs(std::size_t count, std::uint32_t timeout_ms) const;
     bool wait_created(std::size_t count, std::uint32_t timeout_ms) const;
+    bool wait_replies(std::size_t count, std::uint32_t timeout_ms) const;
     bool wait_agent_exit(std::size_t count, std::uint32_t timeout_ms) const;
 
   private:
