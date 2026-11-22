@@ -6,6 +6,12 @@ is dated and states whether the release was verified on hardware.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-23
+
+Partially hardware-verified: the v2 agent, a mouse Node and the latency run were checked on one Samsung tablet
+(SM-X730); control rules answered through hidraw on a phone were not. See
+[docs/TARGET_MATRIX.md](docs/TARGET_MATRIX.md#recorded-results).
+
 ### Added
 
 - A raw descriptor may declare Output and Feature items: `requires_output` and `requires_feature_response` in
