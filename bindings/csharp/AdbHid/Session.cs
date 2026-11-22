@@ -194,7 +194,7 @@ public sealed class AdbDevice : IDisposable
                 for (var i = 0; i < identity.Rules.Count; i++)
                 {
                     var rule = identity.Rules[i];
-                    var raw = new ControlRule
+                    var native = new ControlRule
                     {
                         Direction = (uint)rule.Direction, Action = (uint)rule.Action, TimeoutMs = rule.TimeoutMs, WhenLate = (uint)rule.WhenLate,
                         MatchReportType = rule.ReportType.HasValue ? 1u : 0u, ReportType = rule.ReportType ?? 0u,
@@ -205,10 +205,10 @@ public sealed class AdbDevice : IDisposable
                         var bytes = Marshal.AllocCoTaskMem(rule.Data.Length);
                         blocks.Add(bytes);
                         Marshal.Copy(rule.Data, 0, bytes, rule.Data.Length);
-                        raw.Bytes = bytes;
-                        raw.Length = (uint)rule.Data.Length;
+                        native.Bytes = bytes;
+                        native.Length = (uint)rule.Data.Length;
                     }
-                    Marshal.StructureToPtr(raw, table + i * size, false);
+                    Marshal.StructureToPtr(native, table + i * size, false);
                 }
                 placement.RuleCount = (uint)identity.Rules.Count;
                 placement.Rules = table;
