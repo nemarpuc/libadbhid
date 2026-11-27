@@ -74,7 +74,8 @@ void test_close_after_the_phone_left(const adbhid_event_mode mode) {
     ADBHID_CHECK(adbhid_keyboard_key(s.node, 0x04U, 1U) == ADBHID_OK);
     ADBHID_CHECK(adbhid_node_submit_blocking(s.node, kSendTimeoutMs) == ADBHID_OK);
     s.server.drop_agent();
-    ADBHID_CHECK(s.server.wait_agent_exit(1U, 2000U));
+    // The library is polled before the server is waited for: with Winsock, the fake agent's blocked
+    // read returns only after this end of the connection is closed.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (adbhid_device_latched_error(s.device) != ADBHID_ERR_NO_DEVICE &&
            std::chrono::steady_clock::now() < deadline) {
