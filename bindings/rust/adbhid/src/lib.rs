@@ -159,7 +159,7 @@ impl NodeRef {
     /// time while the Node is open.
     pub fn set_rule_data(
         self,
-        rule_index: u32,
+        rule_index: usize,
         bytes: &[u8],
         control_timeout_ms: u32,
     ) -> Result<(), Error> {
@@ -174,52 +174,44 @@ impl NodeRef {
         })
     }
 
-    /// Answers the request an ASK rule holds: `token` is the one of the event from
-    /// `poll_output`, `action` an `ADBHID_REPLY_*` value. `bytes` is the report for a GET_REPORT
-    /// answered with `ADBHID_REPLY_ANSWER` (none accepts a SET_REPORT) and empty otherwise.
-    pub fn reply(
-        self,
-        token: u32,
-        action: sys::adbhid_reply_action,
-        bytes: &[u8],
-        send_timeout_ms: u32,
-    ) -> Result<(), Error> {
-        result(unsafe {
-            sys::adbhid_node_reply(
-                self.as_ptr(),
-                token,
-                action,
-                bytes.as_ptr(),
-                bytes.len(),
-                send_timeout_ms,
-            )
-        })
-    }
-
-    /// The oldest event the phone sent to this Node (LEDs, rumble, open, close, a held GET_REPORT
-    /// or SET_REPORT with its `token`, start, stop): the event and the bytes of its report, or
-    /// `None` when there is none.
-    pub fn poll_output(
-        self,
-        capacity: usize,
-    ) -> Result<Option<(sys::adbhid_output_event, Vec<u8>)>, Error> {
-        let mut event = sys::adbhid_output_event::default();
+    /// The oldest waiting event of this Node's uhid device (LEDs, rumble, open, close, a held
+    /// GET_REPORT or SET_REPORT with its `control_token`, start, stop): the event and the bytes of
+    /// its report, or `None` when there is none. Not for a Device opened with an event sink.
+    pub fn poll_event(self, capacity: usize) -> Result<Option<(Event, Vec<u8>)>, Error> {
+        let mut raw = sys::adbhid_event::default();
         let mut buffer = vec![0u8; capacity];
         let status = unsafe {
-            sys::adbhid_node_poll_output(
-                self.as_ptr(),
-                &mut event,
-                buffer.as_mut_ptr(),
-                buffer.len(),
-            )
+            sys::adbhid_node_poll_event(self.as_ptr(), &mut raw, buffer.as_mut_ptr(), buffer.len())
         };
         if status == sys::ADBHID_ERR_TIMEOUT {
             return Ok(None);
         }
         result(status)?;
-        buffer.truncate(event.length as usize);
+        buffer.truncate(raw.length);
+        let event = Event {
+            kind: raw.kind,
+            registration: raw.registration,
+            report_type: raw.report_type,
+            report_id: raw.report_id,
+            value: raw.value,
+            control_token: raw.control_token,
+        };
         Ok(Some((event, buffer)))
     }
+}
+
+/// An event from the phone's side of a uhid device, without its data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Event {
+    /// An `ADBHID_EVENT_*` value.
+    pub kind: sys::adbhid_event_kind,
+    pub registration: u32,
+    pub report_type: sys::adbhid_report_type,
+    pub report_id: u32,
+    /// START: the kernel's device flags.
+    pub value: u32,
+    /// Nonzero for a held request: answer it with `Device::control_reply`.
+    pub control_token: u32,
 }
 
 macro_rules! node_type {
@@ -246,33 +238,19 @@ macro_rules! node_type {
                 self.0.submit_blocking(timeout_ms)
             }
 
-            /// The oldest event the phone sent to this Node, or `None` (see `NodeRef::poll_output`).
-            pub fn poll_output(
-                self,
-                capacity: usize,
-            ) -> Result<Option<(sys::adbhid_output_event, Vec<u8>)>, Error> {
-                self.0.poll_output(capacity)
+            /// The oldest waiting event, or `None` (see `NodeRef::poll_event`).
+            pub fn poll_event(self, capacity: usize) -> Result<Option<(Event, Vec<u8>)>, Error> {
+                self.0.poll_event(capacity)
             }
 
             /// Changes the bytes of an ANSWER rule (see `NodeRef::set_rule_data`).
             pub fn set_rule_data(
                 self,
-                rule_index: u32,
+                rule_index: usize,
                 bytes: &[u8],
                 control_timeout_ms: u32,
             ) -> Result<(), Error> {
                 self.0.set_rule_data(rule_index, bytes, control_timeout_ms)
-            }
-
-            /// Answers the request an ASK rule holds (see `NodeRef::reply`).
-            pub fn reply(
-                self,
-                token: u32,
-                action: sys::adbhid_reply_action,
-                bytes: &[u8],
-                send_timeout_ms: u32,
-            ) -> Result<(), Error> {
-                self.0.reply(token, action, bytes, send_timeout_ms)
             }
 
             /// Sets the battery level; the Spec must have a battery report.
@@ -452,17 +430,17 @@ impl From<Error> for OpenError {
 #[derive(Clone, Debug)]
 pub struct ControlRule {
     /// `ADBHID_CONTROL_GET_REPORT` or `ADBHID_CONTROL_SET_REPORT`.
-    pub direction: u32,
+    pub direction: sys::adbhid_control_direction,
     /// `ADBHID_CONTROL_ANSWER` (GET only), `_ACCEPT` (SET only), `_ASK` or `_STALL`.
-    pub action: u32,
-    pub report_type: Option<u32>,
+    pub action: sys::adbhid_control_rule_action,
+    pub report_type: Option<sys::adbhid_report_type>,
     pub report_id: Option<u32>,
     /// The report an ANSWER rule replies with.
     pub bytes: Vec<u8>,
     /// ASK only: how long the program has to reply, then `when_late` happens.
     pub timeout_ms: u32,
-    /// ASK only: `ADBHID_LATE_STALL` or `ADBHID_LATE_DROP`.
-    pub when_late: u32,
+    /// ASK only: `ADBHID_CONTROL_ACTION_STALL` or `ADBHID_CONTROL_ACTION_DROP`.
+    pub when_late: sys::adbhid_control_action,
 }
 
 impl ControlRule {
@@ -482,8 +460,8 @@ impl ControlRule {
         rule.timeout_ms = self.timeout_ms;
         rule.when_late = self.when_late;
         if !self.bytes.is_empty() {
-            rule.bytes = self.bytes.as_ptr();
-            rule.length = self.bytes.len() as u32;
+            rule.data = self.bytes.as_ptr();
+            rule.length = self.bytes.len();
         }
         rule
     }
@@ -717,6 +695,28 @@ impl Device<'_> {
         self.raw.as_ptr()
     }
 
+    /// Answers the request an ASK rule holds: `token` is the event's `control_token`, `action` an
+    /// `ADBHID_CONTROL_ACTION_*` value. `bytes` is the report for a GET_REPORT answered with
+    /// `ADBHID_CONTROL_ACTION_ANSWER` (none accepts a SET_REPORT) and empty otherwise.
+    pub fn control_reply(
+        &self,
+        token: u32,
+        action: sys::adbhid_control_action,
+        bytes: &[u8],
+        send_timeout_ms: u32,
+    ) -> Result<(), Error> {
+        result(unsafe {
+            sys::adbhid_device_control_reply(
+                self.as_ptr(),
+                token,
+                action,
+                bytes.as_ptr(),
+                bytes.len(),
+                send_timeout_ms,
+            )
+        })
+    }
+
     fn open_spec<R>(
         &self,
         spec: *mut sys::adbhid_spec,
@@ -734,7 +734,7 @@ impl Device<'_> {
         placement.identity.country = identity.country;
         let rules: Vec<sys::adbhid_control_rule> =
             identity.rules.iter().map(ControlRule::raw).collect();
-        placement.rule_count = rules.len() as u32;
+        placement.rule_count = rules.len();
         if !rules.is_empty() {
             placement.rules = rules.as_ptr();
         }

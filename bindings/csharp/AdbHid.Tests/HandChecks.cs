@@ -76,8 +76,16 @@ internal static class HandChecks
                     failures.Add("the keyboard's identity did not reach the agent: " + string.Join(" ", created));
                 keyboard.Tap(0x04, TimeSpan.Zero);
                 fake.WaitFor("INPUT");
-                if (keyboard.PollOutput() != null)
-                    failures.Add("PollOutput returned an event nobody sent");
+                if (keyboard.PollEvent() != null)
+                    failures.Add("PollEvent returned an event nobody sent");
+                try
+                {
+                    device.ControlReply(0, ControlAction.Stall);
+                    failures.Add("a control_token of 0 was accepted");
+                }
+                catch (AdbHidException)
+                {
+                }
                 var mouse = device.Mouse();
                 mouse.Move(5, -5);
                 mouse.Button(1, true);
@@ -94,6 +102,19 @@ internal static class HandChecks
                 {
                     device.Keyboard(bad);
                     failures.Add("an invalid keyboard was accepted");
+                }
+                catch (AdbHidException)
+                {
+                }
+            }
+            using (var session = new AdbSession(port: fake.Port))
+            {
+                var device = session.OpenOnly(onEvent: (_, _) => { });
+                var keyboard = device.Keyboard();
+                try
+                {
+                    keyboard.PollEvent();
+                    failures.Add("PollEvent was accepted on a Device with an event callback");
                 }
                 catch (AdbHidException)
                 {

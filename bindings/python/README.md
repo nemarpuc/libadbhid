@@ -26,7 +26,7 @@ with adbhid.Session("/path/to/libadbhid.so") as session:
   `discover()` and `open(index)`. Every object has `.raw`, the `ctypes` handle, to drop to the raw calls.
   A Node is a uhid device on the phone: `device.keyboard(name=..., bus=...)` sets what Android sees.
   Bus 3 (`BUS_USB`, the default) makes it an external keyboard; `bus=0x18` makes it built-in
-  (`docs/PROTOCOL.md`). `node.poll_output()` returns LED and rumble events from the phone.
+  (`docs/PROTOCOL.md`). `node.poll_event()` returns LED and rumble events from the phone; `on_event=` in `open` takes them as they arrive instead.
   Calls are not thread-safe: the application serializes calls on a Context.
 
 The Python package version and the native libadbhid version must match; `Session` checks it at load.

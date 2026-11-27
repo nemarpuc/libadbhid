@@ -86,22 +86,28 @@ fn owning_wrappers_open_send_and_release() {
             .submit_blocking(sys::ADBHID_SEND_TIMEOUT_MS)
             .unwrap();
         fake.wait_for("INPUT");
-        assert!(keyboard.poll_output(64).unwrap().is_none());
+        assert!(keyboard.poll_event(64).unwrap().is_none());
         // This Node has no rules, so there is no rule to change; the library says so.
         assert!(keyboard
             .set_rule_data(0, &[5, 0xAA], sys::ADBHID_CONTROL_TIMEOUT_MS)
             .is_err());
-        assert!(keyboard
-            .reply(0, sys::ADBHID_REPLY_STALL, &[], sys::ADBHID_SEND_TIMEOUT_MS)
+        // No event carries a token of 0.
+        assert!(device
+            .control_reply(
+                0,
+                sys::ADBHID_CONTROL_ACTION_STALL,
+                &[],
+                sys::ADBHID_SEND_TIMEOUT_MS
+            )
             .is_err());
         // A Node opened with an ANSWER rule can have its bytes changed later.
         let answering = device
             .keyboard(
                 &Default::default(),
                 &Identity::new("Answering").with_rule(ControlRule {
-                    direction: sys::ADBHID_CONTROL_GET_REPORT as u32,
-                    action: sys::ADBHID_CONTROL_ANSWER as u32,
-                    report_type: Some(sys::ADBHID_REPORT_TYPE_FEATURE as u32),
+                    direction: sys::ADBHID_CONTROL_GET_REPORT,
+                    action: sys::ADBHID_CONTROL_ANSWER,
+                    report_type: Some(sys::ADBHID_REPORT_TYPE_FEATURE),
                     report_id: Some(5),
                     bytes: vec![5, 0xAA],
                     timeout_ms: 0,

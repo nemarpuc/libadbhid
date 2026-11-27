@@ -91,17 +91,11 @@ public enum UsageSemantic : int
     NamedArray = 10,
 }
 
-public enum ControlDirection : int { GetReport = 1, SetReport = 2 }
+public enum ReportType : int { Feature = 0, Output = 1, Input = 2 }
 
-public enum ControlAction : int { Answer = 1, Accept = 2, Ask = 3, Stall = 4 }
-
-public enum ControlLateAction : int { Stall = 1, Drop = 2 }
-
-public enum ReplyAction : int { Answer = 1, Stall = 2, Drop = 3 }
-
-public enum OutputKind : int
+public enum EventKind : int
 {
-    Report = 1,
+    OutputReport = 1,
     SetReport = 2,
     Open = 3,
     Close = 4,
@@ -110,7 +104,11 @@ public enum OutputKind : int
     Stop = 7,
 }
 
-public enum ReportType : int { Feature = 0, Output = 1, Input = 2 }
+public enum ControlDirection : int { GetReport = 1, SetReport = 2 }
+
+public enum ControlAction : int { Answer = 2, Stall = 3, Drop = 4 }
+
+public enum ControlRuleAction : int { Answer = 1, Accept = 3, Ask = 4, Stall = 5 }
 
 /// <summary>The details of the calling thread's last result.</summary>
 [StructLayout(LayoutKind.Sequential)]
@@ -127,6 +125,25 @@ public struct ErrorDetail
     public ushort Reserved16;
     public uint Offset;
     public uint Length;
+}
+
+/// <summary>One event.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct Event
+{
+    public uint StructSize;
+    public uint Reserved;
+    public EventKind Kind;
+    public uint Registration;
+    public ReportType ReportType;
+    public uint ReportId;
+    public uint Value;
+    public uint ControlToken;
+    public nint Data;
+    public nuint Length;
+
+    /// <summary>A zeroed structure with StructSize set, as the C *_init does.</summary>
+    public static Event Init() => new() { StructSize = (uint)Marshal.SizeOf<Event>() };
 }
 
 /// <summary>server_host and server_port are the adb server's address (the server listens on 127.0.0.1:5037 unless told otherwise).</summary>
@@ -181,6 +198,8 @@ public partial struct DeviceOptions
     public LinuxHidPolicy LinuxHid;
     public uint ValidateReports;
     public uint Reserved32;
+    public nint EventSink;
+    public nint EventUser;
 }
 
 /// <summary>What the uhid device calls itself (struct uhid_create2_req).</summary>
@@ -202,32 +221,16 @@ public struct Identity
 [StructLayout(LayoutKind.Sequential)]
 public struct ControlRule
 {
-    public uint Direction;
+    public ControlDirection Direction;
     public uint MatchReportType;
-    public uint ReportType;
+    public ReportType ReportType;
     public uint MatchReportId;
     public uint ReportId;
-    public uint Action;
+    public ControlRuleAction Action;
+    public nint Data;
+    public nuint Length;
     public uint TimeoutMs;
-    public uint WhenLate;
-    public nint Bytes;
-    public uint Length;
-    public uint Reserved;
-}
-
-/// <summary>One event from the device side of a Node (adbhid_node_poll_output).</summary>
-[StructLayout(LayoutKind.Sequential)]
-public struct OutputEvent
-{
-    public uint StructSize;
-    public uint Token;
-    public OutputKind Kind;
-    public uint ReportType;
-    public uint ReportId;
-    public uint Length;
-
-    /// <summary>A zeroed structure with StructSize set, as the C *_init does.</summary>
-    public static OutputEvent Init() => new() { StructSize = (uint)Marshal.SizeOf<OutputEvent>() };
+    public ControlAction WhenLate;
 }
 
 /// <summary>Where a Node goes (adbhid_node_open).</summary>
@@ -237,9 +240,10 @@ public struct NodePlacement
     public uint StructSize;
     public uint Reserved;
     public uint Registration;
-    public uint RuleCount;
+    public uint Reserved32;
     public Identity Identity;
     public nint Rules;
+    public nuint RuleCount;
 
     /// <summary>A zeroed structure with StructSize set, as the C *_init does.</summary>
     public static NodePlacement Init() => new() { StructSize = (uint)Marshal.SizeOf<NodePlacement>() };
@@ -668,39 +672,37 @@ public static class Native
     public const int ADBHID_USAGE_LINEAR = 8;
     public const int ADBHID_USAGE_DYNAMIC_VALUE = 9;
     public const int ADBHID_USAGE_NAMED_ARRAY = 10;
-    public const int ADBHID_CONTROL_GET_REPORT = 1;
-    public const int ADBHID_CONTROL_SET_REPORT = 2;
-    public const int ADBHID_CONTROL_ANSWER = 1;
-    public const int ADBHID_CONTROL_ACCEPT = 2;
-    public const int ADBHID_CONTROL_ASK = 3;
-    public const int ADBHID_CONTROL_STALL = 4;
-    public const int ADBHID_LATE_STALL = 1;
-    public const int ADBHID_LATE_DROP = 2;
-    public const int ADBHID_REPLY_ANSWER = 1;
-    public const int ADBHID_REPLY_STALL = 2;
-    public const int ADBHID_REPLY_DROP = 3;
-    public const int ADBHID_OUTPUT_REPORT = 1;
-    public const int ADBHID_OUTPUT_SET_REPORT = 2;
-    public const int ADBHID_OUTPUT_OPEN = 3;
-    public const int ADBHID_OUTPUT_CLOSE = 4;
-    public const int ADBHID_OUTPUT_GET_REPORT = 5;
-    public const int ADBHID_OUTPUT_START = 6;
-    public const int ADBHID_OUTPUT_STOP = 7;
     public const int ADBHID_REPORT_TYPE_FEATURE = 0;
     public const int ADBHID_REPORT_TYPE_OUTPUT = 1;
     public const int ADBHID_REPORT_TYPE_INPUT = 2;
+    public const int ADBHID_EVENT_OUTPUT_REPORT = 1;
+    public const int ADBHID_EVENT_SET_REPORT = 2;
+    public const int ADBHID_EVENT_OPEN = 3;
+    public const int ADBHID_EVENT_CLOSE = 4;
+    public const int ADBHID_EVENT_GET_REPORT = 5;
+    public const int ADBHID_EVENT_START = 6;
+    public const int ADBHID_EVENT_STOP = 7;
+    public const int ADBHID_CONTROL_GET_REPORT = 1;
+    public const int ADBHID_CONTROL_SET_REPORT = 2;
+    public const int ADBHID_CONTROL_ACTION_ANSWER = 2;
+    public const int ADBHID_CONTROL_ACTION_STALL = 3;
+    public const int ADBHID_CONTROL_ACTION_DROP = 4;
+    public const int ADBHID_CONTROL_ANSWER = 1;
+    public const int ADBHID_CONTROL_ACCEPT = 3;
+    public const int ADBHID_CONTROL_ASK = 4;
+    public const int ADBHID_CONTROL_STALL = 5;
 
     public static readonly IReadOnlyDictionary<string, Type> AbiStructs =
         new Dictionary<string, Type>
         {
             ["adbhid_error_detail"] = typeof(ErrorDetail),
+            ["adbhid_event"] = typeof(Event),
             ["adbhid_context_options"] = typeof(ContextOptions),
             ["adbhid_device_info"] = typeof(DeviceInfo),
             ["adbhid_linux_hid_policy"] = typeof(LinuxHidPolicy),
             ["adbhid_device_options"] = typeof(DeviceOptions),
             ["adbhid_identity"] = typeof(Identity),
             ["adbhid_control_rule"] = typeof(ControlRule),
-            ["adbhid_output_event"] = typeof(OutputEvent),
             ["adbhid_node_placement"] = typeof(NodePlacement),
             ["adbhid_commit_timeouts"] = typeof(CommitTimeouts),
             ["adbhid_physical_properties"] = typeof(PhysicalProperties),
@@ -802,27 +804,25 @@ public static class Native
             ["ADBHID_USAGE_LINEAR"] = 8,
             ["ADBHID_USAGE_DYNAMIC_VALUE"] = 9,
             ["ADBHID_USAGE_NAMED_ARRAY"] = 10,
-            ["ADBHID_CONTROL_GET_REPORT"] = 1,
-            ["ADBHID_CONTROL_SET_REPORT"] = 2,
-            ["ADBHID_CONTROL_ANSWER"] = 1,
-            ["ADBHID_CONTROL_ACCEPT"] = 2,
-            ["ADBHID_CONTROL_ASK"] = 3,
-            ["ADBHID_CONTROL_STALL"] = 4,
-            ["ADBHID_LATE_STALL"] = 1,
-            ["ADBHID_LATE_DROP"] = 2,
-            ["ADBHID_REPLY_ANSWER"] = 1,
-            ["ADBHID_REPLY_STALL"] = 2,
-            ["ADBHID_REPLY_DROP"] = 3,
-            ["ADBHID_OUTPUT_REPORT"] = 1,
-            ["ADBHID_OUTPUT_SET_REPORT"] = 2,
-            ["ADBHID_OUTPUT_OPEN"] = 3,
-            ["ADBHID_OUTPUT_CLOSE"] = 4,
-            ["ADBHID_OUTPUT_GET_REPORT"] = 5,
-            ["ADBHID_OUTPUT_START"] = 6,
-            ["ADBHID_OUTPUT_STOP"] = 7,
             ["ADBHID_REPORT_TYPE_FEATURE"] = 0,
             ["ADBHID_REPORT_TYPE_OUTPUT"] = 1,
             ["ADBHID_REPORT_TYPE_INPUT"] = 2,
+            ["ADBHID_EVENT_OUTPUT_REPORT"] = 1,
+            ["ADBHID_EVENT_SET_REPORT"] = 2,
+            ["ADBHID_EVENT_OPEN"] = 3,
+            ["ADBHID_EVENT_CLOSE"] = 4,
+            ["ADBHID_EVENT_GET_REPORT"] = 5,
+            ["ADBHID_EVENT_START"] = 6,
+            ["ADBHID_EVENT_STOP"] = 7,
+            ["ADBHID_CONTROL_GET_REPORT"] = 1,
+            ["ADBHID_CONTROL_SET_REPORT"] = 2,
+            ["ADBHID_CONTROL_ACTION_ANSWER"] = 2,
+            ["ADBHID_CONTROL_ACTION_STALL"] = 3,
+            ["ADBHID_CONTROL_ACTION_DROP"] = 4,
+            ["ADBHID_CONTROL_ANSWER"] = 1,
+            ["ADBHID_CONTROL_ACCEPT"] = 3,
+            ["ADBHID_CONTROL_ASK"] = 4,
+            ["ADBHID_CONTROL_STALL"] = 5,
         };
 
     /// <summary>The details of the calling thread's last result.</summary>
@@ -972,18 +972,18 @@ public static class Native
     /// <summary>The library's number for a Node: from 1, unique on its Device, never reused while the Device is open.</summary>
     [DllImport(Library, EntryPoint = "adbhid_node_id", ExactSpelling = true, CallingConvention = Call)]
     public static extern ushort NodeId(nint node);
-    /// <summary>Takes the oldest event the device side of the Node has produced: an Output report (LEDs, rumble), a SET_REPORT, or an open or close of the input device.</summary>
-    [DllImport(Library, EntryPoint = "adbhid_node_poll_output", ExactSpelling = true, CallingConvention = Call)]
-    public static extern Result NodePollOutput(nint node, ref OutputEvent @event, nint buffer, nuint capacity);
-    /// <summary>Takes the oldest event the device side of the Node has produced: an Output report (LEDs, rumble), a SET_REPORT, or an open or close of the input device.</summary>
-    [DllImport(Library, EntryPoint = "adbhid_node_poll_output", ExactSpelling = true, CallingConvention = Call)]
-    public static extern Result NodePollOutput(nint node, nint @event, nint buffer, nuint capacity);
-    /// <summary>Changes the bytes of ANSWER rule number rule_index of the Node's rules (the order of its placement), to at most 4096 bytes.</summary>
+    /// <summary>Takes the oldest waiting event of the Node's uhid device, on a Device opened without an event sink.</summary>
+    [DllImport(Library, EntryPoint = "adbhid_node_poll_event", ExactSpelling = true, CallingConvention = Call)]
+    public static extern Result NodePollEvent(nint node, ref Event @event, nint buffer, nuint capacity);
+    /// <summary>Takes the oldest waiting event of the Node's uhid device, on a Device opened without an event sink.</summary>
+    [DllImport(Library, EntryPoint = "adbhid_node_poll_event", ExactSpelling = true, CallingConvention = Call)]
+    public static extern Result NodePollEvent(nint node, nint @event, nint buffer, nuint capacity);
+    /// <summary>Changes the data of ANSWER rule number rule_index of the Node's rules (the order of its placement), to at most 4096 bytes.</summary>
     [DllImport(Library, EntryPoint = "adbhid_node_set_rule_data", ExactSpelling = true, CallingConvention = Call)]
-    public static extern Result NodeSetRuleData(nint node, uint ruleIndex, nint bytes, nuint length, uint controlTimeoutMs);
-    /// <summary>Answers the request an ASK rule holds, the one whose event (adbhid_node_poll_output) carried token.</summary>
-    [DllImport(Library, EntryPoint = "adbhid_node_reply", ExactSpelling = true, CallingConvention = Call)]
-    public static extern Result NodeReply(nint node, uint token, ReplyAction action, nint bytes, nuint length, uint sendTimeoutMs);
+    public static extern Result NodeSetRuleData(nint node, nuint ruleIndex, nint data, nuint length, uint controlTimeoutMs);
+    /// <summary>Answers the request an ASK rule holds, the one whose event carried token (control_token), with action: ADBHID_CONTROL_ACTION_ANSWER (data is the report of a GET_REPORT, starting with the Report ID when the descriptor has them; empty for a SET_REPORT, which it accepts), _STALL or _DROP (data empty).</summary>
+    [DllImport(Library, EntryPoint = "adbhid_device_control_reply", ExactSpelling = true, CallingConvention = Call)]
+    public static extern Result DeviceControlReply(nint device, uint token, ControlAction action, nint data, nuint length, uint sendTimeoutMs);
     /// <summary>What a Node sends.</summary>
     [DllImport(Library, EntryPoint = "adbhid_node_manifest", ExactSpelling = true, CallingConvention = Call)]
     public static extern Result NodeManifest(nint node, ref CapabilityManifest manifest);

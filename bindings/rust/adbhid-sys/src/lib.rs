@@ -25,12 +25,11 @@ pub type adbhid_android_status = i32;
 pub type adbhid_axis_role = i32;
 pub type adbhid_dpad_representation = i32;
 pub type adbhid_usage_semantic = i32;
+pub type adbhid_report_type = i32;
+pub type adbhid_event_kind = i32;
 pub type adbhid_control_direction = i32;
 pub type adbhid_control_action = i32;
-pub type adbhid_control_late_action = i32;
-pub type adbhid_reply_action = i32;
-pub type adbhid_output_kind = i32;
-pub type adbhid_report_type = i32;
+pub type adbhid_control_rule_action = i32;
 
 pub const ADBHID_CONNECT_TIMEOUT_MS: u32 = 10000;
 pub const ADBHID_CONTROL_MAX_TIMEOUT_MS: u32 = 5000;
@@ -105,27 +104,25 @@ pub const ADBHID_USAGE_ON_OFF_PAIR: i32 = 7;
 pub const ADBHID_USAGE_LINEAR: i32 = 8;
 pub const ADBHID_USAGE_DYNAMIC_VALUE: i32 = 9;
 pub const ADBHID_USAGE_NAMED_ARRAY: i32 = 10;
-pub const ADBHID_CONTROL_GET_REPORT: i32 = 1;
-pub const ADBHID_CONTROL_SET_REPORT: i32 = 2;
-pub const ADBHID_CONTROL_ANSWER: i32 = 1;
-pub const ADBHID_CONTROL_ACCEPT: i32 = 2;
-pub const ADBHID_CONTROL_ASK: i32 = 3;
-pub const ADBHID_CONTROL_STALL: i32 = 4;
-pub const ADBHID_LATE_STALL: i32 = 1;
-pub const ADBHID_LATE_DROP: i32 = 2;
-pub const ADBHID_REPLY_ANSWER: i32 = 1;
-pub const ADBHID_REPLY_STALL: i32 = 2;
-pub const ADBHID_REPLY_DROP: i32 = 3;
-pub const ADBHID_OUTPUT_REPORT: i32 = 1;
-pub const ADBHID_OUTPUT_SET_REPORT: i32 = 2;
-pub const ADBHID_OUTPUT_OPEN: i32 = 3;
-pub const ADBHID_OUTPUT_CLOSE: i32 = 4;
-pub const ADBHID_OUTPUT_GET_REPORT: i32 = 5;
-pub const ADBHID_OUTPUT_START: i32 = 6;
-pub const ADBHID_OUTPUT_STOP: i32 = 7;
 pub const ADBHID_REPORT_TYPE_FEATURE: i32 = 0;
 pub const ADBHID_REPORT_TYPE_OUTPUT: i32 = 1;
 pub const ADBHID_REPORT_TYPE_INPUT: i32 = 2;
+pub const ADBHID_EVENT_OUTPUT_REPORT: i32 = 1;
+pub const ADBHID_EVENT_SET_REPORT: i32 = 2;
+pub const ADBHID_EVENT_OPEN: i32 = 3;
+pub const ADBHID_EVENT_CLOSE: i32 = 4;
+pub const ADBHID_EVENT_GET_REPORT: i32 = 5;
+pub const ADBHID_EVENT_START: i32 = 6;
+pub const ADBHID_EVENT_STOP: i32 = 7;
+pub const ADBHID_CONTROL_GET_REPORT: i32 = 1;
+pub const ADBHID_CONTROL_SET_REPORT: i32 = 2;
+pub const ADBHID_CONTROL_ACTION_ANSWER: i32 = 2;
+pub const ADBHID_CONTROL_ACTION_STALL: i32 = 3;
+pub const ADBHID_CONTROL_ACTION_DROP: i32 = 4;
+pub const ADBHID_CONTROL_ANSWER: i32 = 1;
+pub const ADBHID_CONTROL_ACCEPT: i32 = 3;
+pub const ADBHID_CONTROL_ASK: i32 = 4;
+pub const ADBHID_CONTROL_STALL: i32 = 5;
 
 pub type adbhid_log_sink = Option<unsafe extern "C" fn(a: *mut c_void, b: adbhid_log_level, c: *const c_char)>;
 
@@ -144,6 +141,33 @@ pub struct adbhid_error_detail {
     pub offset: u32,
     pub length: u32,
 }
+
+/// One event.
+#[repr(C)]
+pub struct adbhid_event {
+    pub struct_size: u32,
+    pub reserved: u32,
+    pub kind: adbhid_event_kind,
+    pub registration: u32,
+    pub report_type: adbhid_report_type,
+    pub report_id: u32,
+    pub value: u32,
+    pub control_token: u32,
+    pub data: *const u8,
+    pub length: usize,
+}
+
+impl Default for adbhid_event {
+    /// Zero with `struct_size` set, as the C `*_init` does.
+    fn default() -> Self {
+        // SAFETY: every field is an integer, a pointer, an optional function pointer or an array
+        // of them, and all-zero bytes are valid for each.
+        let mut value: Self = unsafe { core::mem::zeroed() };
+        value.struct_size = core::mem::size_of::<Self>() as u32;
+        value
+    }
+}
+pub type adbhid_event_sink = Option<unsafe extern "C" fn(a: *mut c_void, b: *const adbhid_event)>;
 
 /// server_host and server_port are the adb server's address (the server listens on 127.0.0.1:5037 unless told otherwise).
 #[repr(C)]
@@ -193,6 +217,8 @@ pub struct adbhid_device_options {
     pub linux_hid: adbhid_linux_hid_policy,
     pub validate_reports: u32,
     pub reserved32: u32,
+    pub event_sink: adbhid_event_sink,
+    pub event_user: *mut c_void,
 }
 
 /// What the uhid device calls itself (struct uhid_create2_req).
@@ -212,39 +238,16 @@ pub struct adbhid_identity {
 /// A request matches a rule when its direction is the rule's, its report type is the rule's (when match_report_type is 1) and its Report ID is the rule's (when match_report_id is 1).
 #[repr(C)]
 pub struct adbhid_control_rule {
-    pub direction: u32,
+    pub direction: adbhid_control_direction,
     pub match_report_type: u32,
-    pub report_type: u32,
+    pub report_type: adbhid_report_type,
     pub match_report_id: u32,
     pub report_id: u32,
-    pub action: u32,
+    pub action: adbhid_control_rule_action,
+    pub data: *const u8,
+    pub length: usize,
     pub timeout_ms: u32,
-    pub when_late: u32,
-    pub bytes: *const u8,
-    pub length: u32,
-    pub reserved: u32,
-}
-
-/// One event from the device side of a Node (adbhid_node_poll_output).
-#[repr(C)]
-pub struct adbhid_output_event {
-    pub struct_size: u32,
-    pub token: u32,
-    pub kind: adbhid_output_kind,
-    pub report_type: u32,
-    pub report_id: u32,
-    pub length: u32,
-}
-
-impl Default for adbhid_output_event {
-    /// Zero with `struct_size` set, as the C `*_init` does.
-    fn default() -> Self {
-        // SAFETY: every field is an integer, a pointer, an optional function pointer or an array
-        // of them, and all-zero bytes are valid for each.
-        let mut value: Self = unsafe { core::mem::zeroed() };
-        value.struct_size = core::mem::size_of::<Self>() as u32;
-        value
-    }
+    pub when_late: adbhid_control_action,
 }
 
 /// Where a Node goes (adbhid_node_open).
@@ -253,9 +256,10 @@ pub struct adbhid_node_placement {
     pub struct_size: u32,
     pub reserved: u32,
     pub registration: u32,
-    pub rule_count: u32,
+    pub reserved32: u32,
     pub identity: adbhid_identity,
     pub rules: *const adbhid_control_rule,
+    pub rule_count: usize,
 }
 
 impl Default for adbhid_node_placement {
@@ -683,12 +687,12 @@ extern "C" {
     pub fn adbhid_node_close(node: *mut adbhid_node, timeouts: *const adbhid_commit_timeouts) -> adbhid_result;
     /// The library's number for a Node: from 1, unique on its Device, never reused while the Device is open.
     pub fn adbhid_node_id(node: *const adbhid_node) -> u16;
-    /// Takes the oldest event the device side of the Node has produced: an Output report (LEDs, rumble), a SET_REPORT, or an open or close of the input device.
-    pub fn adbhid_node_poll_output(node: *mut adbhid_node, event: *mut adbhid_output_event, buffer: *mut u8, capacity: usize) -> adbhid_result;
-    /// Changes the bytes of ANSWER rule number rule_index of the Node's rules (the order of its placement), to at most 4096 bytes.
-    pub fn adbhid_node_set_rule_data(node: *mut adbhid_node, rule_index: u32, bytes: *const u8, length: usize, control_timeout_ms: u32) -> adbhid_result;
-    /// Answers the request an ASK rule holds, the one whose event (adbhid_node_poll_output) carried token.
-    pub fn adbhid_node_reply(node: *mut adbhid_node, token: u32, action: adbhid_reply_action, bytes: *const u8, length: usize, send_timeout_ms: u32) -> adbhid_result;
+    /// Takes the oldest waiting event of the Node's uhid device, on a Device opened without an event sink.
+    pub fn adbhid_node_poll_event(node: *mut adbhid_node, event: *mut adbhid_event, buffer: *mut u8, capacity: usize) -> adbhid_result;
+    /// Changes the data of ANSWER rule number rule_index of the Node's rules (the order of its placement), to at most 4096 bytes.
+    pub fn adbhid_node_set_rule_data(node: *mut adbhid_node, rule_index: usize, data: *const u8, length: usize, control_timeout_ms: u32) -> adbhid_result;
+    /// Answers the request an ASK rule holds, the one whose event carried token (control_token), with action: ADBHID_CONTROL_ACTION_ANSWER (data is the report of a GET_REPORT, starting with the Report ID when the descriptor has them; empty for a SET_REPORT, which it accepts), _STALL or _DROP (data empty).
+    pub fn adbhid_device_control_reply(device: *mut adbhid_device, token: u32, action: adbhid_control_action, data: *const u8, length: usize, send_timeout_ms: u32) -> adbhid_result;
     /// What a Node sends.
     pub fn adbhid_node_manifest(node: *const adbhid_node, manifest: *mut adbhid_capability_manifest) -> adbhid_result;
     /// Queues the Node's current state as a report.

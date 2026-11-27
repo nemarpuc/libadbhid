@@ -11,6 +11,21 @@ This release breaks the ABI and the source API of 0.1.1.
 ### Changed
 
 - `ADBHID_ERR_PROTOCOL` is 4, the number `MIMUSB_ERR_PROTOCOL` has; `ADBHID_ERR_NO_SERVER` is 20.
+- Control rules and replies take libmimusb's names and types. `adbhid_control_rule.bytes` is `data`, `length` and
+  `adbhid_node_placement.rule_count` are `size_t`, the domain fields are typed, and the rule's `reserved` field is
+  gone. The actions are `ADBHID_CONTROL_ANSWER` (1), `_ACCEPT` (3), `_ASK` (4) and `_STALL` (5).
+- `adbhid_reply_action` and `adbhid_control_late_action` are one `adbhid_control_action`:
+  `ADBHID_CONTROL_ACTION_ANSWER` (2), `_STALL` (3) and `_DROP` (4).
+- `adbhid_node_reply` is `adbhid_device_control_reply`. Its token is the event's `control_token`, which names the uhid
+  device, so it needs no Node; it may be called from the event sink or from any thread while the Device is open.
+- `adbhid_node_poll_output` is `adbhid_node_poll_event`, and `adbhid_output_event` is `adbhid_event`, which also
+  carries the `registration`, `value` (the device flags of `START`, which `report_type` held) and `data`. The
+  `ADBHID_OUTPUT_*` kinds are `ADBHID_EVENT_*`, and the Output report kind is `ADBHID_EVENT_OUTPUT_REPORT`.
+
+### Added
+
+- `adbhid_device_options.event_sink` and `event_user`: events reach a callback as they are read, without a queue or a
+  copy, as in libmimusb.
 
 ### Fixed
 

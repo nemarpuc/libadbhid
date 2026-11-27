@@ -184,8 +184,10 @@ adbhid_result apply_registration(adbhid_device* device, Registration* registrati
     for (const adbhid_node* member : registration->members) {
         rules.insert(rules.end(), member->rules.begin(), member->rules.end());
     }
+    const adb::transport::HidInfo info{registration->number,
+                                       adb::detail::node_uses_report_ids(first)};
     const adbhid_result registered =
-        transport->register_hid(hid_id, first->identity, rules, joined.bytes.data(),
+        transport->register_hid(hid_id, info, first->identity, rules, joined.bytes.data(),
                                 joined.bytes.size(), timeouts.control_timeout_ms);
     if (registered != ADBHID_OK) {
         adb::detail::log_event(

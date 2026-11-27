@@ -87,27 +87,25 @@ ADBHID_USAGE_ON_OFF_PAIR = 7
 ADBHID_USAGE_LINEAR = 8
 ADBHID_USAGE_DYNAMIC_VALUE = 9
 ADBHID_USAGE_NAMED_ARRAY = 10
-ADBHID_CONTROL_GET_REPORT = 1
-ADBHID_CONTROL_SET_REPORT = 2
-ADBHID_CONTROL_ANSWER = 1
-ADBHID_CONTROL_ACCEPT = 2
-ADBHID_CONTROL_ASK = 3
-ADBHID_CONTROL_STALL = 4
-ADBHID_LATE_STALL = 1
-ADBHID_LATE_DROP = 2
-ADBHID_REPLY_ANSWER = 1
-ADBHID_REPLY_STALL = 2
-ADBHID_REPLY_DROP = 3
-ADBHID_OUTPUT_REPORT = 1
-ADBHID_OUTPUT_SET_REPORT = 2
-ADBHID_OUTPUT_OPEN = 3
-ADBHID_OUTPUT_CLOSE = 4
-ADBHID_OUTPUT_GET_REPORT = 5
-ADBHID_OUTPUT_START = 6
-ADBHID_OUTPUT_STOP = 7
 ADBHID_REPORT_TYPE_FEATURE = 0
 ADBHID_REPORT_TYPE_OUTPUT = 1
 ADBHID_REPORT_TYPE_INPUT = 2
+ADBHID_EVENT_OUTPUT_REPORT = 1
+ADBHID_EVENT_SET_REPORT = 2
+ADBHID_EVENT_OPEN = 3
+ADBHID_EVENT_CLOSE = 4
+ADBHID_EVENT_GET_REPORT = 5
+ADBHID_EVENT_START = 6
+ADBHID_EVENT_STOP = 7
+ADBHID_CONTROL_GET_REPORT = 1
+ADBHID_CONTROL_SET_REPORT = 2
+ADBHID_CONTROL_ACTION_ANSWER = 2
+ADBHID_CONTROL_ACTION_STALL = 3
+ADBHID_CONTROL_ACTION_DROP = 4
+ADBHID_CONTROL_ANSWER = 1
+ADBHID_CONTROL_ACCEPT = 3
+ADBHID_CONTROL_ASK = 4
+ADBHID_CONTROL_STALL = 5
 
 
 class Node(c.Structure):
@@ -154,6 +152,30 @@ class ErrorDetail(c.Structure):
         ("offset", c.c_uint32),
         ("length", c.c_uint32),
     ]
+
+
+class Event(c.Structure):
+    """One event."""
+
+    _fields_ = [
+        ("struct_size", c.c_uint32),
+        ("reserved", c.c_uint32),
+        ("kind", c.c_int32),
+        ("registration", c.c_uint32),
+        ("report_type", c.c_int32),
+        ("report_id", c.c_uint32),
+        ("value", c.c_uint32),
+        ("control_token", c.c_uint32),
+        ("data", c.POINTER(c.c_uint8)),
+        ("length", c.c_size_t),
+    ]
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)
+        if not args and "struct_size" not in kwargs:
+            self.struct_size = c.sizeof(self)
+
+EventSink = c.CFUNCTYPE(None, c.c_void_p, c.POINTER(Event))
 
 
 class ContextOptions(c.Structure):
@@ -216,6 +238,8 @@ class DeviceOptions(c.Structure):
         ("linux_hid", LinuxHidPolicy),
         ("validate_reports", c.c_uint32),
         ("reserved32", c.c_uint32),
+        ("event_sink", EventSink),
+        ("event_user", c.c_void_p),
     ]
 
     def __init__(self, *args: object, **kwargs: object) -> None:
@@ -244,36 +268,17 @@ class ControlRule(c.Structure):
     """A request matches a rule when its direction is the rule's, its report type is the rule's (when match_report_type is 1) and its Report ID is the rule's (when match_report_id is 1)."""
 
     _fields_ = [
-        ("direction", c.c_uint32),
+        ("direction", c.c_int32),
         ("match_report_type", c.c_uint32),
-        ("report_type", c.c_uint32),
+        ("report_type", c.c_int32),
         ("match_report_id", c.c_uint32),
         ("report_id", c.c_uint32),
-        ("action", c.c_uint32),
+        ("action", c.c_int32),
+        ("data", c.POINTER(c.c_uint8)),
+        ("length", c.c_size_t),
         ("timeout_ms", c.c_uint32),
-        ("when_late", c.c_uint32),
-        ("bytes", c.POINTER(c.c_uint8)),
-        ("length", c.c_uint32),
-        ("reserved", c.c_uint32),
+        ("when_late", c.c_int32),
     ]
-
-
-class OutputEvent(c.Structure):
-    """One event from the device side of a Node (adbhid_node_poll_output)."""
-
-    _fields_ = [
-        ("struct_size", c.c_uint32),
-        ("token", c.c_uint32),
-        ("kind", c.c_int32),
-        ("report_type", c.c_uint32),
-        ("report_id", c.c_uint32),
-        ("length", c.c_uint32),
-    ]
-
-    def __init__(self, *args: object, **kwargs: object) -> None:
-        super().__init__(*args, **kwargs)
-        if not args and "struct_size" not in kwargs:
-            self.struct_size = c.sizeof(self)
 
 
 class NodePlacement(c.Structure):
@@ -283,9 +288,10 @@ class NodePlacement(c.Structure):
         ("struct_size", c.c_uint32),
         ("reserved", c.c_uint32),
         ("registration", c.c_uint32),
-        ("rule_count", c.c_uint32),
+        ("reserved32", c.c_uint32),
         ("identity", Identity),
         ("rules", c.POINTER(ControlRule)),
+        ("rule_count", c.c_size_t),
     ]
 
     def __init__(self, *args: object, **kwargs: object) -> None:
@@ -706,13 +712,13 @@ class DigitizerSample(c.Structure):
 
 ABI_STRUCTS = {
     "adbhid_error_detail": ErrorDetail,
+    "adbhid_event": Event,
     "adbhid_context_options": ContextOptions,
     "adbhid_device_info": DeviceInfo,
     "adbhid_linux_hid_policy": LinuxHidPolicy,
     "adbhid_device_options": DeviceOptions,
     "adbhid_identity": Identity,
     "adbhid_control_rule": ControlRule,
-    "adbhid_output_event": OutputEvent,
     "adbhid_node_placement": NodePlacement,
     "adbhid_commit_timeouts": CommitTimeouts,
     "adbhid_physical_properties": PhysicalProperties,
@@ -782,9 +788,9 @@ def load(path: Union[os.PathLike, str]) -> c.CDLL:
     declare("adbhid_node_open", [DeviceP, SpecP, c.POINTER(NodePlacement), c.POINTER(CommitTimeouts), c.POINTER(NodeP)], c.c_int32, "Opens a Node of spec at placement.")
     declare("adbhid_node_close", [NodeP, c.POINTER(CommitTimeouts)], c.c_int32, "Closes a Node.")
     declare("adbhid_node_id", [NodeP], c.c_uint16, "The library's number for a Node: from 1, unique on its Device, never reused while the Device is open.")
-    declare("adbhid_node_poll_output", [NodeP, c.POINTER(OutputEvent), c.POINTER(c.c_uint8), c.c_size_t], c.c_int32, "Takes the oldest event the device side of the Node has produced: an Output report (LEDs, rumble), a SET_REPORT, or an open or close of the input device.")
-    declare("adbhid_node_set_rule_data", [NodeP, c.c_uint32, c.POINTER(c.c_uint8), c.c_size_t, c.c_uint32], c.c_int32, "Changes the bytes of ANSWER rule number rule_index of the Node's rules (the order of its placement), to at most 4096 bytes.")
-    declare("adbhid_node_reply", [NodeP, c.c_uint32, c.c_int32, c.POINTER(c.c_uint8), c.c_size_t, c.c_uint32], c.c_int32, "Answers the request an ASK rule holds, the one whose event (adbhid_node_poll_output) carried token.")
+    declare("adbhid_node_poll_event", [NodeP, c.POINTER(Event), c.POINTER(c.c_uint8), c.c_size_t], c.c_int32, "Takes the oldest waiting event of the Node's uhid device, on a Device opened without an event sink.")
+    declare("adbhid_node_set_rule_data", [NodeP, c.c_size_t, c.POINTER(c.c_uint8), c.c_size_t, c.c_uint32], c.c_int32, "Changes the data of ANSWER rule number rule_index of the Node's rules (the order of its placement), to at most 4096 bytes.")
+    declare("adbhid_device_control_reply", [DeviceP, c.c_uint32, c.c_int32, c.POINTER(c.c_uint8), c.c_size_t, c.c_uint32], c.c_int32, "Answers the request an ASK rule holds, the one whose event carried token (control_token), with action: ADBHID_CONTROL_ACTION_ANSWER (data is the report of a GET_REPORT, starting with the Report ID when the descriptor has them; empty for a SET_REPORT, which it accepts), _STALL or _DROP (data empty).")
     declare("adbhid_node_manifest", [NodeP, c.POINTER(CapabilityManifest)], c.c_int32, "What a Node sends.")
     declare("adbhid_node_submit", [NodeP, c.c_uint32], c.c_int32, "Queues the Node's current state as a report.")
     declare("adbhid_node_submit_blocking", [NodeP, c.c_uint32], c.c_int32, "Sends reports until the Node's state has been delivered.")
@@ -847,13 +853,14 @@ __all__ += [
     "ContextP",
     "LogSink",
     "ErrorDetail",
+    "Event",
+    "EventSink",
     "ContextOptions",
     "DeviceInfo",
     "LinuxHidPolicy",
     "DeviceOptions",
     "Identity",
     "ControlRule",
-    "OutputEvent",
     "NodePlacement",
     "CommitTimeouts",
     "PhysicalProperties",

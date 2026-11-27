@@ -10,8 +10,8 @@
  *
  * It also gives the Node two control rules: an ANSWER rule for GET_REPORT of Feature report 1,
  * whose bytes it changes after the Node is open, and an ASK rule for every SET_REPORT, which the
- * program would answer with adbhid_node_reply. The phone only sends these when an application
- * does, so that part is checked by the calls succeeding.
+ * program would answer with adbhid_device_control_reply. The phone only sends these when an
+ * application does, so that part is checked by the calls succeeding.
  *
  * See docs/QUICKSTART.md for the setup. Set VERIFY_BUS=24 to present the device as a built-in one.
  */
@@ -44,14 +44,14 @@ static adbhid_result press(adbhid_node* node, uint8_t key) {
 }
 
 /* Prints what the phone sent for about wait_ms milliseconds. Returns how many Output reports. */
-static int show_events(adbhid_node* node, int wait_ms) {
+static int show_events(adbhid_device* device, adbhid_node* node, int wait_ms) {
     int outputs = 0;
     for (int waited = 0; waited < wait_ms; waited += 20) {
-        adbhid_output_event event;
+        adbhid_event event;
         uint8_t buffer[64];
         memset(&event, 0, sizeof(event));
         event.struct_size = (uint32_t)sizeof(event);
-        const adbhid_result result = adbhid_node_poll_output(node, &event, buffer, sizeof(buffer));
+        const adbhid_result result = adbhid_node_poll_event(node, &event, buffer, sizeof(buffer));
         if (result == ADBHID_ERR_TIMEOUT) {
             verify_sleep_ms(20);
             continue;
@@ -61,18 +61,19 @@ static int show_events(adbhid_node* node, int wait_ms) {
             return -1;
         }
         printf("event kind=%d type=%u report_id=%u token=%u length=%u bytes:", (int)event.kind,
-               (unsigned)event.report_type, (unsigned)event.report_id, (unsigned)event.token,
-               (unsigned)event.length);
-        for (uint32_t i = 0U; i < event.length; ++i)
+               (unsigned)event.report_type, (unsigned)event.report_id,
+               (unsigned)event.control_token, (unsigned)event.length);
+        for (size_t i = 0U; i < event.length; ++i)
             printf(" %02x", (unsigned)buffer[i]);
         printf("\n");
-        if (event.token != 0U) { /* a request the ASK rule holds: accept it */
-            const adbhid_result replied = adbhid_node_reply(node, event.token, ADBHID_REPLY_ANSWER,
-                                                            NULL, 0U, ADBHID_SEND_TIMEOUT_MS);
+        if (event.control_token != 0U) { /* a request the ASK rule holds: accept it */
+            const adbhid_result replied = adbhid_device_control_reply(
+                device, event.control_token, ADBHID_CONTROL_ACTION_ANSWER, NULL, 0U,
+                ADBHID_SEND_TIMEOUT_MS);
             if (replied != ADBHID_OK)
                 verify_fail("reply", replied);
         }
-        if (event.kind == ADBHID_OUTPUT_REPORT)
+        if (event.kind == ADBHID_EVENT_OUTPUT_REPORT)
             ++outputs;
     }
     return outputs;
@@ -116,12 +117,12 @@ int main(void) {
     rules[0].match_report_id = 1U;
     rules[0].report_id = 1U;
     rules[0].action = ADBHID_CONTROL_ANSWER;
-    rules[0].bytes = initial;
+    rules[0].data = initial;
     rules[0].length = sizeof(initial);
     rules[1].direction = ADBHID_CONTROL_SET_REPORT;
     rules[1].action = ADBHID_CONTROL_ASK;
     rules[1].timeout_ms = 1000U;
-    rules[1].when_late = ADBHID_LATE_STALL;
+    rules[1].when_late = ADBHID_CONTROL_ACTION_STALL;
     adbhid_node_placement placement = verify_placement(1U);
     placement.rule_count = 2U;
     placement.rules = rules;
@@ -140,7 +141,7 @@ int main(void) {
     }
     printf("rule data set after open\n");
 
-    show_events(node, 300); /* the phone's open of the device */
+    show_events(device, node, 300); /* the phone's open of the device */
     int total = 0;
     for (int round = 1; round <= 2; ++round) {
         printf("pressing Caps Lock (%d of 2)\n", round);
@@ -149,7 +150,7 @@ int main(void) {
             verify_fail("press", result);
             goto done;
         }
-        const int outputs = show_events(node, 1500);
+        const int outputs = show_events(device, node, 1500);
         if (outputs < 0)
             goto done;
         total += outputs;

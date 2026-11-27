@@ -6,6 +6,8 @@
 
 #include "api/support.hpp"
 
+#include "../../proto/adbhid_frames.h"
+
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -272,5 +274,50 @@ adbhid_result ADBHID_CALL adbhid_device_latched_error(adbhid_device* device) try
     return result;
 }
 ADBHID_C_RESULT_CATCH("device.latched_error")
+
+// Not under the serialization check: it is the one call the event sink may make, on its own thread.
+// It reads nothing of the Device but its transport, which outlives every call of the sink.
+adbhid_result ADBHID_CALL adbhid_device_control_reply(
+    adbhid_device* device, const std::uint32_t token, const adbhid_control_action action,
+    const std::uint8_t* data, const std::size_t length, const std::uint32_t send_timeout_ms) try {
+    adb::detail::clear_error();
+    if (!adb::detail::timeout_is_set(send_timeout_ms, "send_timeout_ms")) {
+        return ADBHID_ERR_UNSET_FIELD;
+    }
+    // A control_token is the library's uhid device number above the agent's token.
+    const std::uint32_t hid_id = token >> 8U;
+    const auto agent_token = static_cast<std::uint8_t>(token & 0xFFU);
+    if (device == nullptr || device->transport == nullptr || hid_id == 0U || hid_id > 0xFFFFU ||
+        agent_token == 0U ||
+        (action != ADBHID_CONTROL_ACTION_ANSWER && action != ADBHID_CONTROL_ACTION_STALL &&
+         action != ADBHID_CONTROL_ACTION_DROP) ||
+        (data == nullptr && length != 0U) ||
+        (action != ADBHID_CONTROL_ACTION_ANSWER && length != 0U)) {
+        adb::detail::set_error(ADBHID_ERR_PARAM, "device.control_reply",
+                               "A Device, the control_token of an event, a known action, and data "
+                               "only with ANSWER are required.");
+        return ADBHID_ERR_PARAM;
+    }
+    if (length > ADBHID_FRAME_MAX_DATA) {
+        adb::detail::set_error(ADBHID_ERR_OVERFLOW, "device.control_reply",
+                               "A reply carries at most 4096 bytes.");
+        return ADBHID_ERR_OVERFLOW;
+    }
+    std::uint8_t wire_action = ADBHID_FRAME_REPLY_ANSWER;
+    if (action == ADBHID_CONTROL_ACTION_STALL) {
+        wire_action = ADBHID_FRAME_REPLY_STALL;
+    } else if (action == ADBHID_CONTROL_ACTION_DROP) {
+        wire_action = ADBHID_FRAME_REPLY_DROP;
+    }
+    const adbhid_result result =
+        device->transport->reply(static_cast<std::uint16_t>(hid_id), agent_token, wire_action, data,
+                                 length, send_timeout_ms);
+    if (result != ADBHID_OK) {
+        return adb::detail::finish_transport_result(result, "device.control_reply",
+                                                    "The reply was not written.");
+    }
+    return ADBHID_OK;
+}
+ADBHID_C_RESULT_CATCH("device.control_reply")
 
 } // extern "C"

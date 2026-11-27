@@ -95,13 +95,19 @@ Node closes.
 
 - `ADBHID_EVENT_CALLER_POLL`: the library creates no thread and takes no
   send-path lock. The application serializes every call on the Context and
-  reads what the phones sent (replies, output events, a lost connection) with
+  reads what the phones sent (replies, events, a lost connection) with
   `adbhid_context_poll(context, timeout_ms)` (`timeout_ms = 0` does not wait).
   Calling `adbhid_context_poll` in the other mode returns `ADBHID_ERR_UNSUPPORTED`.
 - `ADBHID_EVENT_INTERNAL_THREAD`: the Context runs one thread that reads every
   Device's connection with `poll(2)` (`WSAPoll` on Windows) and a wake-up socket.
   The application must still serialize its own calls on one Context; the thread
-  only reads what the phone sends.
+  only reads what the phone sends, and calls the log sink and a Device's event sink.
+
+An event or log sink runs on the thread that reads the connection (the internal
+thread, or inside the call that reads it) or on the calling thread. It must not
+call back into the library, with one exception: an event sink may call
+`adbhid_device_control_reply`, which may also be called from any thread while the
+Device is open. A sink that blocks delays every Device of its Context.
 
 A Node has at most one report in flight. A state call made while it is in
 flight returns `ADBHID_ERR_BUSY`, so a completion never consumes a newer
@@ -123,7 +129,8 @@ API allows; calls the caller must serialize are still the caller's responsibilit
 | Device | `adbhid_device_open`, `adbhid_device_close`, `adbhid_device_batch_begin`, `adbhid_device_batch_end`, `adbhid_device_commit`, `adbhid_device_latched_error` |
 | Spec factories | `adbhid_spec_create_keyboard`, `_mouse`, `_toggle`, `_gamepad`, `_touchscreen`, `_touchpad`, `_pen`, `_digitizer`, `_raw` |
 | Spec access | `adbhid_spec_retain`, `adbhid_spec_release`, `adbhid_spec_descriptor`, `adbhid_spec_manifest` |
-| Node | `adbhid_node_open`, `adbhid_node_close`, `adbhid_node_id`, `adbhid_node_manifest`, `adbhid_node_submit`, `adbhid_node_submit_blocking`, `adbhid_node_poll_output` |
+| Node | `adbhid_node_open`, `adbhid_node_close`, `adbhid_node_id`, `adbhid_node_manifest`, `adbhid_node_submit`, `adbhid_node_submit_blocking` |
+| Events and rules | `adbhid_node_poll_event`, `adbhid_node_set_rule_data`, `adbhid_device_control_reply` |
 | Profile state | `adbhid_keyboard_key`, `adbhid_mouse_move`, `adbhid_mouse_scroll`, `adbhid_mouse_button`, `adbhid_toggle_usage`, `adbhid_gamepad_button`, `adbhid_gamepad_axis`, `adbhid_gamepad_dpad`, `adbhid_touchscreen_contact`, `adbhid_touchpad_contact`, `adbhid_touchpad_button`, `adbhid_pen_update`, `adbhid_digitizer_update`, `adbhid_battery_update`, `adbhid_raw_submit` |
 
 Each function has an entry in the [Function reference](#function-reference).
@@ -168,7 +175,8 @@ this computer's adb key, and the adb server must be running (`adb start-server`)
 6. Change state with the profile calls and send it with `adbhid_node_submit`
    or `adbhid_node_submit_blocking`.
 7. Read what the phone sent back (LEDs, rumble, the opening of the device) with
-   `adbhid_node_poll_output`.
+   `adbhid_node_poll_event`, or give the Device an event sink
+   ([Events](#events)).
 
 Closing the Device, destroying the Context or ending the program closes the
 connection; the agent reads end of file on its standard input, removes every uhid
@@ -296,27 +304,39 @@ writing it (`ADBHID_ERR_STALL` from the agent for a bad node, `ADBHID_ERR_BUSY` 
 staged registration) stays pending, and the next submit sends it again.
 `examples/c/verify/verify_common.h` shows a bounded resend.
 
-## Output events {#output-events}
+## Events {#events}
 
-`adbhid_node_poll_output(node, &event, buffer, capacity)` returns the oldest event
-the phone sent to a Node, copying the report bytes to `buffer`, or
-`ADBHID_ERR_TIMEOUT` when there is none (it never waits). `event.kind` is:
+What the phone sends back arrives as an `adbhid_event`: the `kind`, the
+`registration` of the uhid device it happened on, and, where the kind has them, the
+`report_type`, `report_id`, `data`, `value` and `control_token`.
 
 | Kind | Meaning |
 |---|---|
-| `ADBHID_OUTPUT_REPORT` | An Output report: keyboard LEDs, rumble (uhid `UHID_OUTPUT`). |
-| `ADBHID_OUTPUT_SET_REPORT` | A `SET_REPORT` of an Output or Feature report that a rule took: `ACCEPT` (`token` 0, already answered) or `ASK` (`token` nonzero, waiting for `adbhid_node_reply`). |
-| `ADBHID_OUTPUT_GET_REPORT` | A `GET_REPORT` that an `ASK` rule holds: no bytes, `token` nonzero. |
-| `ADBHID_OUTPUT_OPEN` | An app or the system opened the input device. |
-| `ADBHID_OUTPUT_CLOSE` | The last reader closed it. |
-| `ADBHID_OUTPUT_START` | The kernel bound a driver to the device (`UHID_START`); `report_type` holds the device flags. |
-| `ADBHID_OUTPUT_STOP` | It was unbound (`UHID_STOP`). |
+| `ADBHID_EVENT_OUTPUT_REPORT` | An Output report: keyboard LEDs, rumble (uhid `UHID_OUTPUT`). |
+| `ADBHID_EVENT_SET_REPORT` | A `SET_REPORT` of an Output or Feature report that a rule took: `ACCEPT` (`control_token` 0, already answered) or `ASK` (`control_token` nonzero, waiting for `adbhid_device_control_reply`). |
+| `ADBHID_EVENT_GET_REPORT` | A `GET_REPORT` that an `ASK` rule holds: no data, `control_token` nonzero. |
+| `ADBHID_EVENT_OPEN` | An app or the system opened the input device. |
+| `ADBHID_EVENT_CLOSE` | The last reader closed it. |
+| `ADBHID_EVENT_START` | The kernel bound a driver to the device (`UHID_START`); `value` holds the device flags. |
+| `ADBHID_EVENT_STOP` | It was unbound (`UHID_STOP`). |
 
-Each Node queues up to 64 events. When the queue is full the oldest is dropped and the
-next call returns `ADBHID_ERR_OVERFLOW` once. `ADBHID_ERR_OVERFLOW` also comes back when
-`capacity` is smaller than the report; the event stays queued. In caller-poll mode
-events arrive in `adbhid_context_poll`; with the internal thread they arrive by
-themselves.
+A program takes them in one of two ways, chosen when the Device is opened.
+
+- **Event sink.** `adbhid_device_options.event_sink` (with `event_user`) is called for
+  each event as it is read: on the internal thread with `ADBHID_EVENT_INTERNAL_THREAD`,
+  and inside the call that reads the connection (`adbhid_context_poll`, or a call that
+  waits for the agent) otherwise. `data` points into the library's buffer and is valid
+  only during the call, and `registration` tells the uhid devices apart. The sink may
+  call `adbhid_device_control_reply` and no other function of the library, and while it
+  runs no Device of the Context is read.
+- **Queue.** Without a sink, `adbhid_node_poll_event(node, &event, buffer, capacity)`
+  returns the oldest event of the Node's uhid device, copying the data to `buffer`, or
+  `ADBHID_ERR_TIMEOUT` when there is none (it never waits). `event.struct_size` must be
+  set. Each uhid device queues up to 64 events. When the queue is full the oldest is
+  dropped and the next call returns `ADBHID_ERR_OVERFLOW` once.
+  `ADBHID_ERR_OVERFLOW` also comes back when `capacity` is smaller than the data; the
+  event stays queued. In caller-poll mode events arrive in `adbhid_context_poll`; with
+  the internal thread they arrive by themselves.
 
 ## Control rules {#control-rules}
 
@@ -333,18 +353,19 @@ is answered with an error: nothing is guessed. A rule names its direction
 
 | Action | Direction | What happens |
 |---|---|---|
-| `ADBHID_CONTROL_ANSWER` | GET_REPORT | The agent replies with the rule's `bytes`, without a round trip. `adbhid_node_set_rule_data` changes them at any time. |
-| `ADBHID_CONTROL_ACCEPT` | SET_REPORT | The agent replies with success at once; the data comes to the program as an `ADBHID_OUTPUT_SET_REPORT` event with `token` 0. |
-| `ADBHID_CONTROL_ASK` | both | The agent holds the request and the program decides: an event carries a `token`, and `adbhid_node_reply(node, token, action, bytes, length, send_timeout_ms)` answers it. If no reply comes within `timeout_ms` (1 to 5000, no default), the agent does `when_late`: `ADBHID_LATE_STALL` replies with an error, `ADBHID_LATE_DROP` replies with nothing and the kernel gives up by itself. A reply to a request that is no longer held is dropped without an error. |
+| `ADBHID_CONTROL_ANSWER` | GET_REPORT | The agent replies with the rule's `data`, without a round trip. `adbhid_node_set_rule_data` changes it at any time. |
+| `ADBHID_CONTROL_ACCEPT` | SET_REPORT | The agent replies with success at once; the data comes to the program as an `ADBHID_EVENT_SET_REPORT` with `control_token` 0. |
+| `ADBHID_CONTROL_ASK` | both | The agent holds the request and the program decides: an event carries a `control_token`, and `adbhid_device_control_reply(device, token, action, data, length, send_timeout_ms)` answers it. If no reply comes within `timeout_ms` (1 to 5000, no default), the agent does `when_late`: `ADBHID_CONTROL_ACTION_STALL` replies with an error, `ADBHID_CONTROL_ACTION_DROP` replies with nothing and the kernel gives up by itself. A reply to a request that is no longer held is dropped without an error. |
 | `ADBHID_CONTROL_STALL` | both | The agent replies with an error (the phone sees `EIO`). |
 
-`ADBHID_REPLY_ANSWER` with bytes answers a `GET_REPORT`, and with no bytes accepts a
-`SET_REPORT`; `ADBHID_REPLY_STALL` refuses it; `ADBHID_REPLY_DROP` says nothing. The
-agent holds 16 requests for each uhid device; a 17th is refused at once. With
-`ADBHID_EVENT_INTERNAL_THREAD`, `adbhid_node_reply` can be called from the thread that
-reads the event, which is the way to answer in time; the round trip to the phone is two
-frames over adb, so an `ASK` is for answers the program has to compute, and an `ANSWER`
-rule for those it can say in advance.
+`ADBHID_CONTROL_ACTION_ANSWER` with data answers a `GET_REPORT`, and with no data
+accepts a `SET_REPORT`; `ADBHID_CONTROL_ACTION_STALL` refuses it;
+`ADBHID_CONTROL_ACTION_DROP` says nothing. The agent holds 16 requests for each uhid
+device; a 17th is refused at once. `adbhid_device_control_reply` may be called from the
+event sink, or from any thread while the Device is open; replying from the sink is the
+quickest way. The round trip to the phone is two frames over adb, so an `ASK` is for
+answers the program has to compute, and an `ANSWER` rule for those it can say in
+advance.
 
 ## Profile state calls
 
@@ -422,7 +443,7 @@ the header adds no type aliases. It adds two things:
 `adbhid_capability_manifest` (set `struct_size`, zero `reserved`):
 
 - `input_supported = 1`, `output_supported = 1` (the phone can send Output reports and
-  `SET_REPORT` back, see [Output events](#output-events)),
+  `SET_REPORT` back, see [Events](#events)),
   `feature_transport_supported = 1` (GET_REPORT and SET_REPORT follow the
   placement's `rules`);
 - `android_status`: `ADBHID_ANDROID_PORTABLE_CANDIDATE` for a form that follows
@@ -494,9 +515,9 @@ call on that Context.
 | `ADBHID_ERR_BUSY` | In use: a report in flight, a staged registration, an open batch. |
 | `ADBHID_ERR_NO_DEVICE` | The phone is gone or offline; sticky for the Device until it is closed. |
 | `ADBHID_ERR_STALL` | The agent refused a request (an unknown node, a uhid error it reports with its errno in `transport_status`). |
-| `ADBHID_ERR_TIMEOUT` | A wait ran out; with `adbhid_node_poll_output` it means there is no event. |
+| `ADBHID_ERR_TIMEOUT` | A wait ran out; with `adbhid_node_poll_event` it means there is no event. |
 | `ADBHID_ERR_IO` | The adb connection failed. |
-| `ADBHID_ERR_OVERFLOW` | A size, count or policy limit was exceeded, or an output queue dropped an event. |
+| `ADBHID_ERR_OVERFLOW` | A size, count or policy limit was exceeded, or an event queue dropped an event. |
 | `ADBHID_CLOSE_PENDING` | A close could not finish within its budget; the handle is still the caller's. |
 | `ADBHID_ERR_INTERNAL` | Allocation failure or unexpected internal error. |
 | `ADBHID_ERR_NO_UHID` | The agent cannot open `/dev/uhid` (`transport_status` is its errno). |
@@ -1171,71 +1192,71 @@ The library's number for a Node: from 1, unique on its Device, never reused whil
 
 **Returns:** The number (nonzero) with ADBHID_OK recorded, or 0 with ADBHID_ERR_PARAM recorded for a null or closed Node.
 
-#### adbhid_node_poll_output
+#### adbhid_node_poll_event
 
 ```c
-adbhid_result adbhid_node_poll_output(adbhid_node* node, adbhid_output_event* event, uint8_t* buffer, size_t capacity);
+adbhid_result adbhid_node_poll_event(adbhid_node* node, adbhid_event* event, uint8_t* buffer, size_t capacity);
 ```
 
-Takes the oldest event the device side of the Node has produced: an Output report (LEDs, rumble), a SET_REPORT, or an open or close of the input device.
+Takes the oldest waiting event of the Node's uhid device, on a Device opened without an event sink. Nodes of one registration share the uhid device and so its queue.
 
 - `node`: the Node.
-- `event`: receives the event; `struct_size` must be set (`adbhid_output_event_init` is not provided: assign `sizeof(adbhid_output_event)`).
-- `buffer`: receives the report bytes of the event.
+- `event`: receives the event; `struct_size` must be set to `sizeof(adbhid_event)`.
+- `buffer`: receives the data of the event.
 - `capacity`: the size of `buffer` in bytes.
 
-**Ownership:** Copies the event's bytes to buffer. event->struct_size must be set.
+**Ownership:** Copies the event's data to buffer; event->data then points at buffer (null when event->length is 0). event->struct_size must be set.
 
 **Blocking:** None. In ADBHID_EVENT_CALLER_POLL mode events arrive during adbhid_context_poll.
 
 **Threads:** Context domain.
 
-**Returns:** ADBHID_OK with the event in *event (length is the bytes copied, zero for open and close); ADBHID_ERR_TIMEOUT when no event is waiting; ADBHID_ERR_PARAM for a null argument or an invalid Node; ADBHID_ERR_OVERFLOW when capacity is too small, with the event left queued and event->length set to the size needed. The queue holds 64 events per Node; older ones are dropped, and the call after a drop returns ADBHID_ERR_OVERFLOW once with event->length 0.
+**Returns:** ADBHID_OK with the event in *event; ADBHID_ERR_TIMEOUT when no event is waiting; ADBHID_ERR_PARAM for a null argument or an invalid Node; ADBHID_ERR_UNSUPPORTED on a Device with an event sink; ADBHID_ERR_OVERFLOW when capacity is too small, with the event left queued and event->length set to the size needed. The queue holds 64 events; older ones are dropped, and the call after a drop returns ADBHID_ERR_OVERFLOW once with event->length 0.
 
 #### adbhid_node_set_rule_data
 
 ```c
-adbhid_result adbhid_node_set_rule_data(adbhid_node* node, uint32_t rule_index, const uint8_t* bytes, size_t length, uint32_t control_timeout_ms);
+adbhid_result adbhid_node_set_rule_data(adbhid_node* node, size_t rule_index, const uint8_t* data, size_t length, uint32_t control_timeout_ms);
 ```
 
-Changes the bytes of ANSWER rule number rule_index of the Node's rules (the order of its placement), to at most 4096 bytes. The agent answers from what it holds, without a round trip, and the registration the Node belongs to is rebuilt with the new bytes. It may be called at any time while the Node is open.
+Changes the data of ANSWER rule number rule_index of the Node's rules (the order of its placement), to at most 4096 bytes. The agent answers from what it holds, without a round trip, and the registration the Node belongs to is rebuilt with the new data. It may be called at any time while the Node is open.
 
 - `node`: the Node.
 - `rule_index`: the number of one of the Node's ANSWER rules, in the order of its placement.
-- `bytes`: the answer; it starts with the Report ID when the descriptor has them. May be null when `length` is 0.
-- `length`: the size of `bytes`, at most 4096.
+- `data`: the answer; it starts with the Report ID when the descriptor has them. May be null when `length` is 0.
+- `length`: the size of `data`, at most 4096.
 - `control_timeout_ms`: how long to wait for the agent's reply (required, nonzero).
 
-**Ownership:** Copies bytes. They start with the Report ID when the descriptor has them; length may be zero.
+**Ownership:** Copies data. It starts with the Report ID when the descriptor has them; length may be zero.
 
 **Blocking:** Up to control_timeout_ms for the agent's reply.
 
 **Threads:** Context domain.
 
-**Returns:** ADBHID_OK; ADBHID_ERR_PARAM for a null or closed Node, a rule_index that is not a rule of the Node, a rule that is not an ANSWER rule, or null bytes with a nonzero length; ADBHID_ERR_UNSET_FIELD for a zero control_timeout_ms; ADBHID_ERR_OVERFLOW for a length above 4096; ADBHID_ERR_BUSY when the Node's registration is not on the phone; ADBHID_ERR_STALL when the agent refuses it; ADBHID_ERR_TIMEOUT, ADBHID_ERR_NO_DEVICE or ADBHID_ERR_IO as for any call that waits for the agent.
+**Returns:** ADBHID_OK; ADBHID_ERR_PARAM for a null or closed Node, a rule_index that is not a rule of the Node, a rule that is not an ANSWER rule, or null data with a nonzero length; ADBHID_ERR_UNSET_FIELD for a zero control_timeout_ms; ADBHID_ERR_OVERFLOW for a length above 4096; ADBHID_ERR_BUSY when the Node's registration is not on the phone; ADBHID_ERR_STALL when the agent refuses it; ADBHID_ERR_TIMEOUT, ADBHID_ERR_NO_DEVICE or ADBHID_ERR_IO as for any call that waits for the agent.
 
-#### adbhid_node_reply
+#### adbhid_device_control_reply
 
 ```c
-adbhid_result adbhid_node_reply(adbhid_node* node, uint32_t token, adbhid_reply_action action, const uint8_t* bytes, size_t length, uint32_t send_timeout_ms);
+adbhid_result adbhid_device_control_reply(adbhid_device* device, uint32_t token, adbhid_control_action action, const uint8_t* data, size_t length, uint32_t send_timeout_ms);
 ```
 
-Answers the request an ASK rule holds, the one whose event (adbhid_node_poll_output) carried token. ADBHID_REPLY_ANSWER with bytes answers a GET_REPORT (the report, starting with the Report ID when the descriptor has them) and with no bytes accepts a SET_REPORT; ADBHID_REPLY_STALL makes the phone see an error; ADBHID_REPLY_DROP says nothing and the kernel gives up by itself. A reply to a request that is no longer held (the timeout passed, or it was answered) is dropped by the agent without an error.
+Answers the request an ASK rule holds, the one whose event carried token (control_token), with action: ADBHID_CONTROL_ACTION_ANSWER (data is the report of a GET_REPORT, starting with the Report ID when the descriptor has them; empty for a SET_REPORT, which it accepts), _STALL or _DROP (data empty). A reply to a request that is no longer held (the timeout passed, it was answered, or its uhid device is gone) is dropped without an error.
 
-- `node`: the Node.
-- `token`: the `token` of the event that carried the held request, 1 to 255.
-- `action`: an `adbhid_reply_action`.
-- `bytes`: the report, for `ADBHID_REPLY_ANSWER` to a GET_REPORT; otherwise null.
-- `length`: the size of `bytes`, at most 4096.
+- `device`: the Device whose event carried the held request.
+- `token`: the `control_token` of that event.
+- `action`: an `adbhid_control_action`.
+- `data`: the report, for `ADBHID_CONTROL_ACTION_ANSWER` to a GET_REPORT; otherwise null.
+- `length`: the size of `data`, at most 4096.
 - `send_timeout_ms`: how long writing the frame may wait (required, nonzero).
 
-**Ownership:** Copies bytes.
+**Ownership:** Copies data.
 
 **Blocking:** Writes one frame, for up to send_timeout_ms; it does not wait for the agent.
 
 **Threads:** Context domain, and also from the event sink, which is the way to answer in time.
 
-**Returns:** ADBHID_OK once the frame is written; ADBHID_ERR_PARAM for a null or closed Node, a token of 0, an unknown action, or bytes with an action other than ANSWER; ADBHID_ERR_UNSET_FIELD for a zero send_timeout_ms; ADBHID_ERR_OVERFLOW for a length above 4096; ADBHID_ERR_BUSY when the Node's registration is not on the phone; a transport error.
+**Returns:** ADBHID_OK once the frame is written, or dropped as above; ADBHID_ERR_PARAM for a null Device, a token no event can carry, an unknown action, or data with an action other than ANSWER; ADBHID_ERR_UNSET_FIELD for a zero send_timeout_ms; ADBHID_ERR_OVERFLOW for a length above 4096; a transport error.
 
 #### adbhid_node_manifest
 

@@ -68,18 +68,20 @@ def main() -> int:
             mouse.move(5, -5)
             mouse.button(1, True)
             mouse.submit_blocking()
-            assert keyboard.poll_output() is None
+            assert keyboard.poll_event() is None
             # Rules are given at open; an answer's bytes can change later. Bad arguments are the library's errors.
             error = expect(adbhid.Error, lambda: keyboard.set_rule_data(0, b"x"))
             assert error.code == adbhid.ADBHID_ERR_PARAM, error  # the Node has no rule
-            error = expect(adbhid.Error, lambda: keyboard.reply(0, adbhid.ADBHID_REPLY_STALL))
-            assert error.code == adbhid.ADBHID_ERR_PARAM, error  # a token is 1 to 255
+            error = expect(adbhid.Error,
+                           lambda: device.control_reply(0, adbhid.ADBHID_CONTROL_ACTION_STALL))
+            assert error.code == adbhid.ADBHID_ERR_PARAM, error  # no event carries a token of 0
             with device.batch():
                 answering = device.keyboard(rules=[adbhid.ControlRule(
                     direction=adbhid.ADBHID_CONTROL_GET_REPORT, action=adbhid.ADBHID_CONTROL_ANSWER,
                     report_type=adbhid.ADBHID_REPORT_TYPE_FEATURE, report_id=5, data=bytes([5, 0xAA]))])
             answering.set_rule_data(0, bytes([5, 0xBB]))
-            answering.reply(1, adbhid.ADBHID_REPLY_DROP)
+            # A token of a uhid device that does not exist: the reply is dropped without an error.
+            device.control_reply(0xFFFF01, adbhid.ADBHID_CONTROL_ACTION_DROP)
             error = expect(adbhid.Error, lambda: device.keyboard(rules=[adbhid.ControlRule(
                 direction=adbhid.ADBHID_CONTROL_SET_REPORT, action=adbhid.ADBHID_CONTROL_ANSWER)]))
             assert error.code == adbhid.ADBHID_ERR_PARAM, error  # ANSWER is for GET_REPORT only
@@ -92,6 +94,14 @@ def main() -> int:
         fake.wait_for("AGENT exit")
 
         with adbhid.Session(library_path, port=fake.port) as session:
+            events: list = []
+            session.discover()
+            device = session.open(0, on_event=lambda _device, event: events.append(event))
+            keyboard = device.keyboard()
+            error = expect(adbhid.Error, keyboard.poll_event)
+            assert error.code == adbhid.ADBHID_ERR_UNSUPPORTED, error  # the callback gets the events
+            device.close()
+
             device = session.open_only()
             # A raw structure replaces the keyword values; an invalid one is refused with the library's error.
             error = expect(adbhid.Error, lambda: device.keyboard(initial.keyboard_options(usage_minimum=0)))

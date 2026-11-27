@@ -18,11 +18,19 @@ public sealed record NodeIdentity(string Name, uint Bus = 3, uint Vendor = 0, ui
                                   IReadOnlyList<ControlRuleSpec>? Rules = null);
 
 /// <summary>What the agent does with the phone's GET_REPORT or SET_REPORT that this rule matches.
-/// <c>Direction</c> is <c>Native.ADBHID_CONTROL_GET_REPORT</c> or <c>_SET_REPORT</c>; <c>Action</c> is <c>ADBHID_CONTROL_ANSWER</c> (GET only, replies with
-/// <c>Data</c>), <c>_ACCEPT</c> (SET only), <c>_ASK</c> (the program replies with <see cref="AdbNode.Reply"/> within <c>TimeoutMs</c>, else <c>WhenLate</c> happens)
-/// or <c>_STALL</c>. A <c>ReportType</c> or <c>ReportId</c> left null matches any. The first rule that matches decides; a request no rule matches is refused.</summary>
-public sealed record ControlRuleSpec(int Direction, int Action, uint? ReportType = null, uint? ReportId = null, byte[]? Data = null,
-                                     uint TimeoutMs = 0, int WhenLate = 0);
+/// <c>Action</c> is <c>Answer</c> (GET only, replies with <c>Data</c>), <c>Accept</c> (SET only), <c>Ask</c> (the program replies with
+/// <see cref="AdbDevice.ControlReply"/> within <c>TimeoutMs</c>, else <c>WhenLate</c>, <c>Stall</c> or <c>Drop</c>, happens) or <c>Stall</c>.
+/// A <c>ReportType</c> or <c>ReportId</c> left null matches any. The first rule that matches decides; a request no rule matches is refused.</summary>
+public sealed record ControlRuleSpec(ControlDirection Direction, ControlRuleAction Action, ReportType? ReportType = null, uint? ReportId = null,
+                                     byte[]? Data = null, uint TimeoutMs = 0, ControlAction WhenLate = 0);
+
+/// <summary>One event from the phone's side of a uhid device. <c>Value</c> is the kernel's device flags of START;
+/// a nonzero <c>ControlToken</c> marks a held request, which <see cref="AdbDevice.ControlReply"/> answers.</summary>
+public sealed record DeviceEvent(EventKind Kind, uint Registration, ReportType ReportType, uint ReportId, uint Value, uint ControlToken, byte[] Data)
+{
+    internal static DeviceEvent From(in Event raw, byte[] data) =>
+        new(raw.Kind, raw.Registration, raw.ReportType, raw.ReportId, raw.Value, raw.ControlToken, data);
+}
 
 /// <summary>A Context for the adb server at <c>host</c>:<c>port</c> (127.0.0.1:5037 unless told otherwise), with an internal event thread and no logging unless <c>options</c> says otherwise.</summary>
 public sealed class AdbSession : IDisposable
@@ -83,8 +91,10 @@ public sealed class AdbSession : IDisposable
         return found;
     }
 
-    /// <summary>Opens device <paramref name="index"/> of the last <see cref="Discover"/>; the agent goes to /data/local/tmp unless <paramref name="options"/> says otherwise.</summary>
-    public AdbDevice Open(int index, DeviceOptions? options = null)
+    /// <summary>Opens device <paramref name="index"/> of the last <see cref="Discover"/>; the agent goes to /data/local/tmp unless <paramref name="options"/> says otherwise.
+    /// With <paramref name="onEvent"/> the events are not queued: it is called on the thread that reads the connection, may call only
+    /// <see cref="AdbDevice.ControlReply"/>, and must not throw.</summary>
+    public AdbDevice Open(int index, DeviceOptions? options = null, Action<AdbDevice, DeviceEvent>? onEvent = null)
     {
         if (_discovery == 0 || index < 0 || (nuint)index >= Native.DiscoveryCount(_discovery))
             throw new ArgumentOutOfRangeException(nameof(index), "no such device in the last Discover()");
@@ -95,8 +105,11 @@ public sealed class AdbSession : IDisposable
         {
             if (options == null)
                 deviceOptions.AgentDirectory = directory;
+            var device = new AdbDevice(this);
+            if (onEvent != null)
+                deviceOptions.EventSink = device.UseEventSink(onEvent);
             AdbHidException.Check(Native.DeviceOpen(_context, in info, in deviceOptions, out var raw));
-            var device = new AdbDevice(this, raw);
+            device.Attach(raw);
             _devices.Add(device);
             return device;
         }
@@ -108,13 +121,13 @@ public sealed class AdbSession : IDisposable
 
 
     /// <summary>Discovers and opens the one device adb lists; any other count throws.</summary>
-    public AdbDevice OpenOnly(DeviceOptions? options = null)
+    public AdbDevice OpenOnly(DeviceOptions? options = null, Action<AdbDevice, DeviceEvent>? onEvent = null)
     {
         var found = Discover();
         if (found.Count != 1)
             throw new AdbHidException(Result.Unsupported, "devices",
                 $"expected exactly one device, found {found.Count}; use Discover() and Open(index)");
-        return Open(0, options);
+        return Open(0, options, onEvent);
     }
 
     private void DropDiscovery()
@@ -153,10 +166,43 @@ public sealed class AdbDevice : IDisposable
     private nint _device;
     private uint _registrations; // the last registration number given out
 
-    internal AdbDevice(AdbSession session, nint device)
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void EventSink(nint user, nint @event);
+
+    private EventSink? _sink; // the library calls it until the Device is closed
+
+    internal AdbDevice(AdbSession session) => Session = session;
+
+    internal void Attach(nint device) => _device = device;
+
+    internal nint UseEventSink(Action<AdbDevice, DeviceEvent> onEvent)
     {
-        Session = session;
-        _device = device;
+        _sink = (_, pointer) =>
+        {
+            var raw = Marshal.PtrToStructure<Event>(pointer);
+            var data = new byte[(int)raw.Length];
+            if (data.Length != 0)
+                Marshal.Copy(raw.Data, data, 0, data.Length);
+            onEvent(this, DeviceEvent.From(in raw, data));
+        };
+        return Marshal.GetFunctionPointerForDelegate(_sink);
+    }
+
+    /// <summary>Answers the request an ASK rule holds (<see cref="DeviceEvent.ControlToken"/>): <c>ControlAction.Answer</c> with the report for a
+    /// GET_REPORT (no data accepts a SET_REPORT), <c>Stall</c> or <c>Drop</c>.</summary>
+    public void ControlReply(uint token, ControlAction action, byte[]? data = null, uint sendTimeoutMs = Native.ADBHID_SEND_TIMEOUT_MS)
+    {
+        data ??= Array.Empty<byte>();
+        var buffer = Marshal.AllocHGlobal(Math.Max(data.Length, 1));
+        try
+        {
+            Marshal.Copy(data, 0, buffer, data.Length);
+            AdbHidException.Check(Native.DeviceControlReply(_device, token, action, buffer, (nuint)data.Length, sendTimeoutMs));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
     }
 
     public AdbSession Session { get; }
@@ -196,8 +242,8 @@ public sealed class AdbDevice : IDisposable
                     var rule = identity.Rules[i];
                     var native = new ControlRule
                     {
-                        Direction = (uint)rule.Direction, Action = (uint)rule.Action, TimeoutMs = rule.TimeoutMs, WhenLate = (uint)rule.WhenLate,
-                        MatchReportType = rule.ReportType.HasValue ? 1u : 0u, ReportType = rule.ReportType ?? 0u,
+                        Direction = rule.Direction, Action = rule.Action, TimeoutMs = rule.TimeoutMs, WhenLate = rule.WhenLate,
+                        MatchReportType = rule.ReportType.HasValue ? 1u : 0u, ReportType = rule.ReportType ?? default,
                         MatchReportId = rule.ReportId.HasValue ? 1u : 0u, ReportId = rule.ReportId ?? 0u,
                     };
                     if (rule.Data is { Length: > 0 })
@@ -205,12 +251,12 @@ public sealed class AdbDevice : IDisposable
                         var bytes = Marshal.AllocCoTaskMem(rule.Data.Length);
                         blocks.Add(bytes);
                         Marshal.Copy(rule.Data, 0, bytes, rule.Data.Length);
-                        native.Bytes = bytes;
-                        native.Length = (uint)rule.Data.Length;
+                        native.Data = bytes;
+                        native.Length = (nuint)rule.Data.Length;
                     }
                     Marshal.StructureToPtr(native, table + i * size, false);
                 }
-                placement.RuleCount = (uint)identity.Rules.Count;
+                placement.RuleCount = (nuint)identity.Rules.Count;
                 placement.Rules = table;
             }
             var timeouts = AdbSession.Timeouts();
@@ -308,20 +354,21 @@ public abstract class AdbNode : IDisposable
     public void SubmitBlocking(uint timeoutMs = Native.ADBHID_SEND_TIMEOUT_MS) =>
         AdbHidException.Check(Native.NodeSubmitBlocking(_node, timeoutMs));
 
-    /// <summary>The oldest event the phone sent to this Node (LEDs, rumble, open, close, a held GET_REPORT or SET_REPORT with its <c>Token</c>, start, stop) and its report bytes, or null when there is none.</summary>
-    public (OutputEvent Event, byte[] Data)? PollOutput(int capacity = 4096)
+    /// <summary>The oldest waiting event of this Node's uhid device (LEDs, rumble, open, close, a held GET_REPORT or SET_REPORT,
+    /// start, stop), or null when there is none. Not for a Device opened with an event callback.</summary>
+    public DeviceEvent? PollEvent(int capacity = 4096)
     {
         var buffer = Marshal.AllocHGlobal(Math.Max(capacity, 1));
         try
         {
-            var output = OutputEvent.Init();
-            var result = Native.NodePollOutput(_node, ref output, buffer, (nuint)capacity);
+            var raw = Event.Init();
+            var result = Native.NodePollEvent(_node, ref raw, buffer, (nuint)capacity);
             if (result == Result.Timeout)
                 return null;
             AdbHidException.Check(result);
-            var data = new byte[output.Length];
+            var data = new byte[(int)raw.Length];
             Marshal.Copy(buffer, data, 0, data.Length);
-            return (output, data);
+            return DeviceEvent.From(in raw, data);
         }
         finally
         {
@@ -330,29 +377,13 @@ public abstract class AdbNode : IDisposable
     }
 
     /// <summary>Changes the bytes of ANSWER rule number <paramref name="ruleIndex"/> (the order of <see cref="NodeIdentity.Rules"/>). <paramref name="data"/> starts with the Report ID when the descriptor has them; it may be given at any time while the Node is open.</summary>
-    public void SetRuleData(uint ruleIndex, byte[] data, uint controlTimeoutMs = Native.ADBHID_CONTROL_TIMEOUT_MS)
+    public void SetRuleData(nuint ruleIndex, byte[] data, uint controlTimeoutMs = Native.ADBHID_CONTROL_TIMEOUT_MS)
     {
         var buffer = Marshal.AllocHGlobal(Math.Max(data.Length, 1));
         try
         {
             Marshal.Copy(data, 0, buffer, data.Length);
             AdbHidException.Check(Native.NodeSetRuleData(_node, ruleIndex, buffer, (nuint)data.Length, controlTimeoutMs));
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(buffer);
-        }
-    }
-
-    /// <summary>Answers the request an ASK rule holds (<c>OutputEvent.Token</c>): <c>ReplyAction.Answer</c> with the report for a GET_REPORT (none accepts a SET_REPORT), <c>Stall</c> or <c>Drop</c>.</summary>
-    public void Reply(uint token, ReplyAction action, byte[]? data = null, uint sendTimeoutMs = Native.ADBHID_SEND_TIMEOUT_MS)
-    {
-        data ??= Array.Empty<byte>();
-        var buffer = Marshal.AllocHGlobal(Math.Max(data.Length, 1));
-        try
-        {
-            Marshal.Copy(data, 0, buffer, data.Length);
-            AdbHidException.Check(Native.NodeReply(_node, token, action, buffer, (nuint)data.Length, sendTimeoutMs));
         }
         finally
         {

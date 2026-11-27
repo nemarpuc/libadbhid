@@ -29,6 +29,7 @@ U16_PTR = c.POINTER(U16)
 I32_PTR = c.POINTER(I32)
 CHAR_PTR_PTR = c.POINTER(CHAR_PTR)
 LOG_SINK = c.CFUNCTYPE(None, VOID_PTR, I32, CHAR_PTR)
+EVENT_SINK = c.CFUNCTYPE(None, VOID_PTR, VOID_PTR)
 
 
 class ErrorDetail(c.Structure):
@@ -94,6 +95,8 @@ class DeviceOptions(c.Structure):
         ("linux_hid", LinuxHidPolicy),
         ("validate_reports", U32),
         ("reserved32", U32),
+        ("event_sink", EVENT_SINK),
+        ("event_user", VOID_PTR),
     ]
 
 
@@ -113,28 +116,31 @@ class Identity(c.Structure):
 
 class ControlRule(c.Structure):
     _fields_ = [
-        ("direction", U32),
+        ("direction", I32),
         ("match_report_type", U32),
-        ("report_type", U32),
+        ("report_type", I32),
         ("match_report_id", U32),
         ("report_id", U32),
-        ("action", U32),
+        ("action", I32),
+        ("data", U8_PTR),
+        ("length", SIZE),
         ("timeout_ms", U32),
-        ("when_late", U32),
-        ("bytes", U8_PTR),
-        ("length", U32),
-        ("reserved", U32),
+        ("when_late", I32),
     ]
 
 
-class OutputEvent(c.Structure):
+class Event(c.Structure):
     _fields_ = [
         ("struct_size", U32),
-        ("token", U32),
+        ("reserved", U32),
         ("kind", I32),
-        ("report_type", U32),
+        ("registration", U32),
+        ("report_type", I32),
         ("report_id", U32),
-        ("length", U32),
+        ("value", U32),
+        ("control_token", U32),
+        ("data", U8_PTR),
+        ("length", SIZE),
     ]
 
 
@@ -143,9 +149,10 @@ class NodePlacement(c.Structure):
         ("struct_size", U32),
         ("reserved", U32),
         ("registration", U32),
-        ("rule_count", U32),
+        ("reserved32", U32),
         ("identity", Identity),
         ("rules", c.POINTER(ControlRule)),
+        ("rule_count", SIZE),
     ]
 
 
@@ -470,7 +477,7 @@ GOLDEN_STRUCTS = {
     "adbhid_device_options": DeviceOptions,
     "adbhid_identity": Identity,
     "adbhid_control_rule": ControlRule,
-    "adbhid_output_event": OutputEvent,
+    "adbhid_event": Event,
     "adbhid_node_placement": NodePlacement,
     "adbhid_commit_timeouts": CommitTimeouts,
     "adbhid_physical_properties": PhysicalProperties,
@@ -525,24 +532,22 @@ GOLDEN_CONSTANTS = {
     "ADBHID_ERR_PROTOCOL": 4,
     "ADBHID_EVENT_CALLER_POLL": 1,
     "ADBHID_EVENT_INTERNAL_THREAD": 2,
-    "ADBHID_OUTPUT_REPORT": 1,
-    "ADBHID_OUTPUT_SET_REPORT": 2,
-    "ADBHID_OUTPUT_OPEN": 3,
-    "ADBHID_OUTPUT_CLOSE": 4,
-    "ADBHID_OUTPUT_GET_REPORT": 5,
-    "ADBHID_OUTPUT_START": 6,
-    "ADBHID_OUTPUT_STOP": 7,
+    "ADBHID_EVENT_OUTPUT_REPORT": 1,
+    "ADBHID_EVENT_SET_REPORT": 2,
+    "ADBHID_EVENT_OPEN": 3,
+    "ADBHID_EVENT_CLOSE": 4,
+    "ADBHID_EVENT_GET_REPORT": 5,
+    "ADBHID_EVENT_START": 6,
+    "ADBHID_EVENT_STOP": 7,
     "ADBHID_CONTROL_GET_REPORT": 1,
     "ADBHID_CONTROL_SET_REPORT": 2,
+    "ADBHID_CONTROL_ACTION_ANSWER": 2,
+    "ADBHID_CONTROL_ACTION_STALL": 3,
+    "ADBHID_CONTROL_ACTION_DROP": 4,
     "ADBHID_CONTROL_ANSWER": 1,
-    "ADBHID_CONTROL_ACCEPT": 2,
-    "ADBHID_CONTROL_ASK": 3,
-    "ADBHID_CONTROL_STALL": 4,
-    "ADBHID_LATE_STALL": 1,
-    "ADBHID_LATE_DROP": 2,
-    "ADBHID_REPLY_ANSWER": 1,
-    "ADBHID_REPLY_STALL": 2,
-    "ADBHID_REPLY_DROP": 3,
+    "ADBHID_CONTROL_ACCEPT": 3,
+    "ADBHID_CONTROL_ASK": 4,
+    "ADBHID_CONTROL_STALL": 5,
     "ADBHID_CONTROL_MAX_TIMEOUT_MS": 5000,
     "ADBHID_REPORT_TYPE_FEATURE": 0,
     "ADBHID_REPORT_TYPE_OUTPUT": 1,

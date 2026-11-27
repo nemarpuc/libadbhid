@@ -351,6 +351,8 @@ adb::transport::DeviceConfig copy_config(const adbhid_device_options& options,
     config.connect_timeout_ms = options.connect_timeout_ms;
     config.maximum_report_bytes = options.maximum_report_bytes;
     config.agent_directory = options.agent_directory;
+    config.event_sink = options.event_sink;
+    config.event_user = options.event_user;
     return config;
 }
 
@@ -444,16 +446,15 @@ adbhid_result check_commit_timeouts(const adbhid_commit_timeouts* timeouts) noex
 // carries a value the agent would ignore.
 adbhid_result check_control_rule(const adbhid_control_rule& rule) noexcept {
     const bool get = rule.direction == ADBHID_CONTROL_GET_REPORT;
-    if (rule.reserved != 0U || (!get && rule.direction != ADBHID_CONTROL_SET_REPORT) ||
-        rule.action == 0U) {
-        set_error(ADBHID_ERR_UNSET_FIELD, "node.rules",
-                  "A rule needs a direction and an action, and reserved must be zero.");
+    if ((!get && rule.direction != ADBHID_CONTROL_SET_REPORT) || rule.action == 0) {
+        set_error(ADBHID_ERR_UNSET_FIELD, "node.rules", "A rule needs a direction and an action.");
         return ADBHID_ERR_UNSET_FIELD;
     }
     if (rule.match_report_type > 1U || rule.match_report_id > 1U ||
-        (rule.match_report_type == 1U && rule.report_type > ADBHID_REPORT_TYPE_INPUT) ||
+        (rule.match_report_type == 1U && (rule.report_type < ADBHID_REPORT_TYPE_FEATURE ||
+                                          rule.report_type > ADBHID_REPORT_TYPE_INPUT)) ||
         (rule.match_report_id == 1U && rule.report_id > 255U) ||
-        (rule.match_report_type == 0U && rule.report_type != 0U) ||
+        (rule.match_report_type == 0U && rule.report_type != 0) ||
         (rule.match_report_id == 0U && rule.report_id != 0U)) {
         set_error(ADBHID_ERR_PARAM, "node.rules",
                   "A match flag is 0 or 1, the report type is 0 to 2, the Report ID at most 255, "
@@ -470,14 +471,15 @@ adbhid_result check_control_rule(const adbhid_control_rule& rule) noexcept {
                   "both.");
         return ADBHID_ERR_PARAM;
     }
-    if (ask && (rule.timeout_ms == 0U || rule.when_late == 0U)) {
+    if (ask && (rule.timeout_ms == 0U || rule.when_late == 0)) {
         set_error(ADBHID_ERR_UNSET_FIELD, "node.rules",
                   "An ASK rule needs timeout_ms and when_late; neither has a default.");
         return ADBHID_ERR_UNSET_FIELD;
     }
     if ((ask && (rule.timeout_ms > ADBHID_CONTROL_MAX_TIMEOUT_MS ||
-                 (rule.when_late != ADBHID_LATE_STALL && rule.when_late != ADBHID_LATE_DROP))) ||
-        (!ask && (rule.timeout_ms != 0U || rule.when_late != 0U))) {
+                 (rule.when_late != ADBHID_CONTROL_ACTION_STALL &&
+                  rule.when_late != ADBHID_CONTROL_ACTION_DROP))) ||
+        (!ask && (rule.timeout_ms != 0U || rule.when_late != 0))) {
         set_error(ADBHID_ERR_PARAM, "node.rules",
                   "timeout_ms (1 to 5000) and when_late are for ASK rules only.");
         return ADBHID_ERR_PARAM;
@@ -486,10 +488,10 @@ adbhid_result check_control_rule(const adbhid_control_rule& rule) noexcept {
         set_error(ADBHID_ERR_OVERFLOW, "node.rules", "The bytes of a rule are at most 4096.");
         return ADBHID_ERR_OVERFLOW;
     }
-    if ((rule.length != 0U && rule.bytes == nullptr) ||
-        (!answer && (rule.length != 0U || rule.bytes != nullptr))) {
+    if ((rule.length != 0U && rule.data == nullptr) ||
+        (!answer && (rule.length != 0U || rule.data != nullptr))) {
         set_error(ADBHID_ERR_PARAM, "node.rules",
-                  "bytes and length are for ANSWER rules only, and bytes is not null with a "
+                  "data and length are for ANSWER rules only, and data is not null with a "
                   "length.");
         return ADBHID_ERR_PARAM;
     }
@@ -499,7 +501,7 @@ adbhid_result check_control_rule(const adbhid_control_rule& rule) noexcept {
 // The placement's identity and feature answers: what the uhid device will call itself.
 adbhid_result check_identity(const adbhid_node_placement& placement) noexcept {
     const adbhid_identity& identity = placement.identity;
-    if (placement.reserved != 0U || identity.reserved != 0U) {
+    if (placement.reserved != 0U || placement.reserved32 != 0U || identity.reserved != 0U) {
         set_error(ADBHID_ERR_UNSET_FIELD, "node.placement",
                   "reserved must be zero in the placement and its identity.");
         return ADBHID_ERR_UNSET_FIELD;
@@ -524,7 +526,7 @@ adbhid_result check_identity(const adbhid_node_placement& placement) noexcept {
         set_error(ADBHID_ERR_OVERFLOW, "node.rules", "At most 16 control rules per Node.");
         return ADBHID_ERR_OVERFLOW;
     }
-    for (std::uint32_t i = 0U; i < placement.rule_count; ++i) {
+    for (std::size_t i = 0U; i < placement.rule_count; ++i) {
         const adbhid_result checked = check_control_rule(placement.rules[i]);
         if (checked != ADBHID_OK) {
             return checked;

@@ -639,51 +639,35 @@ void Device::handle_frame_locked(const std::uint8_t* bytes, const std::size_t le
             status_.error = adbhid_get_u32(data + 4);
         }
         break;
-    case ADBHID_FRAME_OUTPUT:
-        if (data_length >= ADBHID_OUTPUT_FIXED_BYTES && node < queues_.size()) {
-            OutputEvent event;
-            switch (data[0]) {
-            case ADBHID_FRAME_OUT_REPORT:
-                event.kind = ADBHID_OUTPUT_REPORT;
-                break;
-            case ADBHID_FRAME_OUT_SET_REPORT:
-                event.kind = ADBHID_OUTPUT_SET_REPORT;
-                break;
-            case ADBHID_FRAME_OUT_OPEN:
-                event.kind = ADBHID_OUTPUT_OPEN;
-                break;
-            case ADBHID_FRAME_OUT_CLOSE:
-                event.kind = ADBHID_OUTPUT_CLOSE;
-                break;
-            case ADBHID_FRAME_OUT_GET_REPORT:
-                event.kind = ADBHID_OUTPUT_GET_REPORT;
-                break;
-            case ADBHID_FRAME_OUT_START:
-                event.kind = ADBHID_OUTPUT_START;
-                break;
-            case ADBHID_FRAME_OUT_STOP:
-                event.kind = ADBHID_OUTPUT_STOP;
-                break;
-            default:
-                return;
+    case ADBHID_FRAME_OUTPUT: {
+        // Only reached without a sink: handle_bytes gives the event to a sink itself.
+        adbhid_event event{};
+        if (!parse_event_locked(node, data, data_length, &event)) {
+            break;
+        }
+        try {
+            QueuedEvent queued{event.kind,
+                               event.registration,
+                               event.report_type,
+                               event.report_id,
+                               event.value,
+                               event.control_token,
+                               {}};
+            if (event.length != 0U) {
+                queued.data.assign(event.data, event.data + event.length);
             }
-            event.report_type = data[1];
-            event.report_id = data[2];
-            event.token = data[3];
-            try {
-                event.data.assign(data + ADBHID_OUTPUT_FIXED_BYTES, data + data_length);
-                Queue& queue = queues_[node];
-                if (queue.events.size() >= kQueueDepth) {
-                    queue.events.pop_front();
-                    queue.dropped = true;
-                }
-                queue.events.push_back(std::move(event));
-            } catch (...) {
-                // An event that cannot be stored is dropped like an overflow.
-                queues_[node].dropped = true;
+            Queue& queue = queues_[node];
+            if (queue.events.size() >= kQueueDepth) {
+                queue.events.pop_front();
+                queue.dropped = true;
             }
+            queue.events.push_back(std::move(queued));
+        } catch (...) {
+            // An event that cannot be stored is dropped like an overflow.
+            queues_[node].dropped = true;
         }
         break;
+    }
     case ADBHID_FRAME_ERROR:
         if (data_length >= ADBHID_ERROR_BYTES && present_ && latched_.result == ADBHID_OK) {
             latched_ = ErrorInfo{ADBHID_ERR_IO,
@@ -701,8 +685,62 @@ void Device::handle_frame_locked(const std::uint8_t* bytes, const std::size_t le
     condition_.notify_all();
 }
 
+bool Device::parse_event_locked(const std::uint8_t node, const std::uint8_t* data,
+                                const std::size_t length, adbhid_event* event) const noexcept {
+    if (length < ADBHID_OUTPUT_FIXED_BYTES || node >= node_hid_.size() || node_hid_[node] == 0U) {
+        return false;
+    }
+    switch (data[0]) {
+    case ADBHID_FRAME_OUT_REPORT:
+        event->kind = ADBHID_EVENT_OUTPUT_REPORT;
+        break;
+    case ADBHID_FRAME_OUT_SET_REPORT:
+        event->kind = ADBHID_EVENT_SET_REPORT;
+        break;
+    case ADBHID_FRAME_OUT_OPEN:
+        event->kind = ADBHID_EVENT_OPEN;
+        break;
+    case ADBHID_FRAME_OUT_CLOSE:
+        event->kind = ADBHID_EVENT_CLOSE;
+        break;
+    case ADBHID_FRAME_OUT_GET_REPORT:
+        event->kind = ADBHID_EVENT_GET_REPORT;
+        break;
+    case ADBHID_FRAME_OUT_START:
+        event->kind = ADBHID_EVENT_START;
+        break;
+    case ADBHID_FRAME_OUT_STOP:
+        event->kind = ADBHID_EVENT_STOP;
+        break;
+    default:
+        return false;
+    }
+    const HidInfo& info = node_info_[node];
+    event->struct_size = static_cast<std::uint32_t>(sizeof(*event));
+    event->registration = info.registration;
+    event->length = length - ADBHID_OUTPUT_FIXED_BYTES;
+    event->data = event->length != 0U ? data + ADBHID_OUTPUT_FIXED_BYTES : nullptr;
+    // START carries the kernel's device flags where the others carry a report type.
+    if (event->kind == ADBHID_EVENT_START) {
+        event->value = data[1];
+    } else {
+        event->report_type = data[1];
+    }
+    // The agent reports the first byte of an Output report as its ID. It is one only when the
+    // descriptor has Report IDs, which the library knows and the agent does not.
+    if (event->kind == ADBHID_EVENT_OUTPUT_REPORT) {
+        event->report_id = info.report_ids && event->length != 0U ? event->data[0] : 0U;
+    } else {
+        event->report_id = data[2];
+    }
+    // The library's uhid device number makes the agent's token unique on the Device.
+    event->control_token =
+        data[3] != 0U ? (static_cast<std::uint32_t>(node_hid_[node]) << 8U) | data[3] : 0U;
+    return true;
+}
+
 void Device::handle_bytes(const std::uint8_t* data, const std::size_t length) noexcept {
-    const std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock<std::mutex> lock(mutex_);
     try {
         if (!decoder_.feed(data, length)) {
             lose_locked(ADBHID_ERR_PROTOCOL, 0, 0);
@@ -725,8 +763,20 @@ void Device::handle_bytes(const std::uint8_t* data, const std::size_t length) no
                         lose_locked(ADBHID_ERR_PROTOCOL, 0, 0);
                         return;
                     }
-                    handle_frame_locked(frames_.data() + offset + ADBHID_FRAME_LENGTH_FIELD_BYTES,
-                                        consumed - ADBHID_FRAME_LENGTH_FIELD_BYTES);
+                    if (config_.event_sink != nullptr && frame.type == ADBHID_FRAME_OUTPUT) {
+                        adbhid_event event{};
+                        if (parse_event_locked(frame.node, frame.data, frame.data_length, &event)) {
+                            // Unlocked, so that the sink can reply. Only this thread touches
+                            // frames_, so event.data stays where it is.
+                            lock.unlock();
+                            config_.event_sink(config_.event_user, &event);
+                            lock.lock();
+                        }
+                    } else {
+                        handle_frame_locked(frames_.data() + offset +
+                                                ADBHID_FRAME_LENGTH_FIELD_BYTES,
+                                            consumed - ADBHID_FRAME_LENGTH_FIELD_BYTES);
+                    }
                     offset += consumed;
                 }
                 frames_.erase(frames_.begin(),
@@ -774,12 +824,6 @@ void Device::pump(const std::uint32_t timeout_ms) noexcept {
 adbhid_result Device::write_frame(const std::uint8_t type, const std::uint8_t node,
                                   const std::uint8_t* data, const std::size_t length,
                                   const std::uint32_t timeout_ms) noexcept {
-    {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        if (!present_) {
-            return ADBHID_ERR_NO_DEVICE;
-        }
-    }
     std::vector<std::uint8_t> bytes;
     try {
         bytes.resize(wire::kShellHeaderBytes + ADBHID_FRAME_HEADER_BYTES + length);
@@ -795,6 +839,10 @@ adbhid_result Device::write_frame(const std::uint8_t type, const std::uint8_t no
     if (length > 0U) {
         std::memcpy(bytes.data() + wire::kShellHeaderBytes + ADBHID_FRAME_HEADER_BYTES, data,
                     length);
+    }
+    const std::lock_guard<std::mutex> write_lock(write_mutex_);
+    if (!present()) {
+        return ADBHID_ERR_NO_DEVICE;
     }
     std::size_t sent = 0U;
     const int error = socket_.send_all(bytes.data(), bytes.size(), after(timeout_ms), &sent);
@@ -844,8 +892,8 @@ adbhid_result Device::wait_status(const std::uint8_t request, const std::uint8_t
     }
 }
 
-adbhid_result Device::register_hid(const std::uint16_t hid_id, const Identity& identity,
-                                   const std::vector<ControlRule>& rules,
+adbhid_result Device::register_hid(const std::uint16_t hid_id, const HidInfo& info,
+                                   const Identity& identity, const std::vector<ControlRule>& rules,
                                    const std::uint8_t* descriptor,
                                    const std::size_t descriptor_length,
                                    const std::uint32_t control_timeout_ms) noexcept {
@@ -870,7 +918,24 @@ adbhid_result Device::register_hid(const std::uint16_t hid_id, const Identity& i
         const std::lock_guard<std::mutex> lock(mutex_);
         status_.valid = false;
         queues_[node] = Queue{};
+        // Named before the first frame: the phone may ask while the uhid device is created.
+        node_hid_[node] = hid_id;
+        node_info_[node] = info;
     }
+    const adbhid_result created = create_hid(node, hid_id, identity, rules, descriptor,
+                                             descriptor_length, control_timeout_ms);
+    if (created != ADBHID_OK) {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        node_hid_[node] = 0U;
+    }
+    return created;
+}
+
+adbhid_result Device::create_hid(const std::uint8_t node, const std::uint16_t hid_id,
+                                 const Identity& identity, const std::vector<ControlRule>& rules,
+                                 const std::uint8_t* descriptor,
+                                 const std::size_t descriptor_length,
+                                 const std::uint32_t control_timeout_ms) noexcept {
     for (std::size_t i = 0U; i < rules.size(); ++i) {
         const adbhid_result result = send_rule(node, hid_id, i, rules[i], control_timeout_ms);
         if (result != ADBHID_OK) {
@@ -916,8 +981,6 @@ adbhid_result Device::register_hid(const std::uint16_t hid_id, const Identity& i
                      static_cast<std::uint32_t>(descriptor_length));
         return result;
     }
-    const std::lock_guard<std::mutex> lock(mutex_);
-    node_hid_[node] = hid_id;
     return ADBHID_OK;
 }
 
@@ -994,13 +1057,13 @@ adbhid_result Device::reply(const std::uint16_t hid_id, const std::uint8_t token
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         if (!present_) {
+            record_error(ADBHID_ERR_NO_DEVICE, 0, ADBHID_FRAME_REPLY, hid_id);
             return ADBHID_ERR_NO_DEVICE;
         }
         node = node_index(hid_id);
     }
     if (node < 0) {
-        record_error(ADBHID_ERR_NO_DEVICE, 0, ADBHID_FRAME_REPLY, hid_id);
-        return ADBHID_ERR_NO_DEVICE;
+        return ADBHID_OK; // the uhid device is gone, and the request with it
     }
     if (length > ADBHID_FRAME_MAX_DATA) {
         record_error(ADBHID_ERR_OVERFLOW, 0, ADBHID_FRAME_REPLY, hid_id);
@@ -1112,6 +1175,7 @@ adbhid_result Device::submit(const PreparedTransfer prepared, const std::size_t 
     wire::shell_put_header(scratch_.data(), wire::kShellStdin,
                            static_cast<std::uint32_t>(ADBHID_FRAME_HEADER_BYTES + report_length));
     const std::size_t total = wire::kShellHeaderBytes + ADBHID_FRAME_HEADER_BYTES + report_length;
+    std::unique_lock<std::mutex> write_lock(write_mutex_);
     std::size_t sent = 0U;
     const int error = socket_.send_all(scratch_.data(), total, after(send_timeout_ms), &sent);
     adbhid_result result = ADBHID_OK;
@@ -1129,6 +1193,7 @@ adbhid_result Device::submit(const PreparedTransfer prepared, const std::size_t 
         record_error(result, error, ADBHID_FRAME_INPUT, pending_hid_, 0U,
                      static_cast<std::uint32_t>(report_length));
     }
+    write_lock.unlock();
     static_cast<void>(report_id);
     if (completion != nullptr) {
         completion(user, result, native);
@@ -1136,8 +1201,8 @@ adbhid_result Device::submit(const PreparedTransfer prepared, const std::size_t 
     return result;
 }
 
-adbhid_result Device::take_output(const std::uint16_t hid_id, OutputEvent* out,
-                                  bool* dropped) noexcept {
+adbhid_result Device::take_event(const std::uint16_t hid_id, QueuedEvent* out,
+                                 bool* dropped) noexcept {
     const std::lock_guard<std::mutex> lock(mutex_);
     const int index = node_index(hid_id);
     if (index < 0) {
@@ -1157,7 +1222,7 @@ adbhid_result Device::take_output(const std::uint16_t hid_id, OutputEvent* out,
     return ADBHID_OK;
 }
 
-void Device::requeue_output(const std::uint16_t hid_id, OutputEvent&& event) noexcept {
+void Device::requeue_event(const std::uint16_t hid_id, QueuedEvent&& event) noexcept {
     const std::lock_guard<std::mutex> lock(mutex_);
     const int index = node_index(hid_id);
     if (index < 0) {
@@ -1181,7 +1246,10 @@ adbhid_result Device::close(const std::uint32_t timeout_ms) noexcept {
     std::uint8_t packet[wire::kShellHeaderBytes];
     wire::shell_put_header(packet, wire::kShellCloseStdin, 0U);
     std::size_t sent = 0U;
-    static_cast<void>(socket_.send_all(packet, sizeof(packet), deadline, &sent));
+    {
+        const std::lock_guard<std::mutex> write_lock(write_mutex_);
+        static_cast<void>(socket_.send_all(packet, sizeof(packet), deadline, &sent));
+    }
     for (;;) {
         {
             std::unique_lock<std::mutex> lock(mutex_);

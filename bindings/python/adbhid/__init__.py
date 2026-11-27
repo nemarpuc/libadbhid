@@ -5,6 +5,6 @@
 from . import native as _native
 from . import initial  # noqa: F401
 from .native import *  # noqa: F401,F403
-from .session import ControlRule, Session  # noqa: F401
+from .session import ControlRule, Event, Session  # noqa: F401
 
-__all__ = [*_native.__all__, "ControlRule", "Session", "initial"]
+__all__ = [*_native.__all__, "ControlRule", "Event", "Session", "initial"]

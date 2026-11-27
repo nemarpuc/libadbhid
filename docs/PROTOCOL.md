@@ -87,8 +87,8 @@ opens `/dev/uhid` once for each node, so one device's reports never wait behind 
 
 `INPUT` is fire-and-forget: the agent writes `UHID_INPUT2` and sends nothing back unless
 the write fails, which it reports with an `ERROR` frame that the library returns from a later
-call ([API.md](API.md#submission)). `OUTPUT` frames become `adbhid_node_poll_output` events
-([API.md](API.md#output-events)).
+call ([API.md](API.md#submission)). `OUTPUT` frames become `adbhid_event`s
+([API.md](API.md#events)).
 
 ## uhid {#uhid}
 
@@ -198,7 +198,7 @@ A descriptor with several Report IDs in one device is also possible with `adbhid
 | Open the device | `adbhid_device_open` | `host:transport:`, `shell,v2:getprop ro.product.cpu.abilist`, `sync:` (`STAT`, `SEND`, `DATA`, `DONE`) unless the file is there, `shell,v2:<agent>` and the `HELLO` frame |
 | Create a uhid device | `adbhid_node_open`, `adbhid_device_batch_end`, `adbhid_device_commit` | For each registration that changes: `DESTROY` for the device it had, then `RULE` frames and `CREATE` with the joined descriptor under a new node |
 | Send input | `adbhid_node_submit`, `adbhid_node_submit_blocking`, `adbhid_raw_submit` | `INPUT` |
-| Receive output | `adbhid_node_poll_output`, `adbhid_context_poll` | `OUTPUT` frames, queued per Node |
+| Receive output | The event sink, or `adbhid_node_poll_event` and `adbhid_context_poll` | `OUTPUT` frames, passed to the sink or queued per uhid device |
 | Remove | `adbhid_node_close`, `adbhid_device_close`, context destroy | Neutral reports as needed, then `DESTROY`; closing the connection ends the agent |
 
 The implementations are in `src/transport/` (`net.cpp` the sockets, `adb_wire.cpp` the smart-socket,

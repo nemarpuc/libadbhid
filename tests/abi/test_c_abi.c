@@ -10,7 +10,13 @@
  * They remain true even when a consumer enables a short-enum compiler mode. */
 _Static_assert(sizeof(adbhid_result) == sizeof(int32_t), "adbhid_result ABI width");
 _Static_assert(sizeof(adbhid_event_mode) == sizeof(int32_t), "adbhid_event_mode ABI width");
-_Static_assert(sizeof(adbhid_output_kind) == sizeof(int32_t), "adbhid_output_kind ABI width");
+_Static_assert(sizeof(adbhid_event_kind) == sizeof(int32_t), "adbhid_event_kind ABI width");
+_Static_assert(sizeof(adbhid_report_type) == sizeof(int32_t), "adbhid_report_type ABI width");
+_Static_assert(sizeof(adbhid_control_direction) == sizeof(int32_t),
+               "adbhid_control_direction ABI width");
+_Static_assert(sizeof(adbhid_control_action) == sizeof(int32_t), "adbhid_control_action ABI width");
+_Static_assert(sizeof(adbhid_control_rule_action) == sizeof(int32_t),
+               "adbhid_control_rule_action ABI width");
 _Static_assert(sizeof(adbhid_log_level) == sizeof(int32_t), "adbhid_log_level ABI width");
 _Static_assert(sizeof(adbhid_profile_kind) == sizeof(int32_t), "adbhid_profile_kind ABI width");
 _Static_assert(sizeof(adbhid_android_status) == sizeof(int32_t), "adbhid_android_status ABI width");

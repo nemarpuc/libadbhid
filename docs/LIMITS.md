@@ -146,7 +146,7 @@ These are choices made by this library, not HID, Linux, or Android limits.
 | Report | At most 4096 bytes (`ADBHID_FRAME_MAX_DATA`, `UHID_DATA_MAX`), further limited by `maximum_report_bytes`. |
 | Identity strings | `name` at most 127 bytes, `phys` and `uniq` at most 63 bytes each (the fields are 128, 64 and 64 bytes with the NUL). |
 | uhid devices per Device | At most 64 at once (`ADBHID_AGENT_MAX_NODES`); `ADBHID_ERR_OVERFLOW` beyond. |
-| Output events | 64 queued per Node; the oldest is dropped, and `adbhid_node_poll_output` returns `ADBHID_ERR_OVERFLOW` once. |
+| Queued events | Without an event sink, 64 per uhid device; the oldest is dropped, and `adbhid_node_poll_event` returns `ADBHID_ERR_OVERFLOW` once. |
 | Object counts | No fixed maximum for Contexts, Devices, Nodes, or Specs; allocation can still fail. |
 
 ## Transport tuning

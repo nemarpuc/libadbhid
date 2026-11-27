@@ -106,4 +106,4 @@ Suggested cases per profile:
 | Pen, Digitizer | Hover; tip; eraser in and out; barrel buttons; pressure, tilt, and twist when enabled; four corners; pen with touch |
 | Battery report | Kernel `CONFIG_HID_BATTERY_STRENGTH`; minimum, midpoint, maximum; the device's `power_supply` directory, class `BATTERY` in `dumpsys input`, and `InputDevice.getBatteryState()` from an app |
 | Teardown | Neutral report; close; unplug with a report in flight; kill the program (the agent must destroy its devices); reopen; Android reboot |
-| Output | `adbhid_node_poll_output` for a keyboard's LED report; a `GET_REPORT` answered from a Feature |
+| Output | `adbhid_node_poll_event` for a keyboard's LED report; a `GET_REPORT` answered from a Feature |

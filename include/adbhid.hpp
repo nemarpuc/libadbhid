@@ -138,19 +138,20 @@ device_batch_end(adbhid_device* device, const adbhid_commit_timeouts* timeouts) 
 [[nodiscard]] inline uint16_t node_id(const adbhid_node* node) noexcept {
     return adbhid_node_id(node);
 }
-[[nodiscard]] inline adbhid_result node_poll_output(adbhid_node* node, adbhid_output_event* event,
-                                                    uint8_t* buffer, size_t capacity) noexcept {
-    return adbhid_node_poll_output(node, event, buffer, capacity);
+[[nodiscard]] inline adbhid_result node_poll_event(adbhid_node* node, adbhid_event* event,
+                                                   uint8_t* buffer, size_t capacity) noexcept {
+    return adbhid_node_poll_event(node, event, buffer, capacity);
 }
-[[nodiscard]] inline adbhid_result node_set_rule_data(adbhid_node* node, uint32_t rule_index,
-                                                      const uint8_t* bytes, size_t length,
+[[nodiscard]] inline adbhid_result node_set_rule_data(adbhid_node* node, size_t rule_index,
+                                                      const uint8_t* data, size_t length,
                                                       uint32_t control_timeout_ms) noexcept {
-    return adbhid_node_set_rule_data(node, rule_index, bytes, length, control_timeout_ms);
+    return adbhid_node_set_rule_data(node, rule_index, data, length, control_timeout_ms);
 }
-[[nodiscard]] inline adbhid_result node_reply(adbhid_node* node, uint32_t token,
-                                              adbhid_reply_action action, const uint8_t* bytes,
-                                              size_t length, uint32_t send_timeout_ms) noexcept {
-    return adbhid_node_reply(node, token, action, bytes, length, send_timeout_ms);
+[[nodiscard]] inline adbhid_result device_control_reply(adbhid_device* device, uint32_t token,
+                                                        adbhid_control_action action,
+                                                        const uint8_t* data, size_t length,
+                                                        uint32_t send_timeout_ms) noexcept {
+    return adbhid_device_control_reply(device, token, action, data, length, send_timeout_ms);
 }
 [[nodiscard]] inline adbhid_result node_manifest(const adbhid_node* node,
                                                  adbhid_capability_manifest* manifest) noexcept {

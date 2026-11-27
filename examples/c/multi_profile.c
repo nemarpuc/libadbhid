@@ -122,10 +122,10 @@ static int drive(adbhid_context* context, adbhid_device* device, int threaded) {
         if (!threaded)
             (void)adbhid_context_poll(context, 20U);
         uint8_t bytes[64];
-        adbhid_output_event event;
+        adbhid_event event;
         memset(&event, 0, sizeof(event));
         event.struct_size = sizeof(event);
-        if (adbhid_node_poll_output(keyboard, &event, bytes, sizeof(bytes)) == ADBHID_OK)
+        if (adbhid_node_poll_event(keyboard, &event, bytes, sizeof(bytes)) == ADBHID_OK)
             printf("output event %d, %u bytes\n", (int)event.kind, (unsigned)event.length);
         else
             sleep_ms(10);

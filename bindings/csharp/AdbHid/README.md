@@ -24,7 +24,7 @@ keyboard.Tap(0x04);                             // key down, send, key up, send
   reverse order on `Dispose`. `OpenOnly()` throws unless the adb server lists exactly one device; with
   several, use `Discover()` and `Open(index)`. A Node is a uhid device on the phone:
   `Keyboard(identity: new NodeIdentity("name", Bus: 0x18))` sets what Android sees (bus 3 is
-  external, 0x18 built-in; `docs/PROTOCOL.md`), and `PollOutput()` returns LED and rumble events. Calls are not thread-safe: the
+  external, 0x18 built-in; `docs/PROTOCOL.md`), and `PollEvent()` returns LED and rumble events (`onEvent:` in `Open` takes them as they arrive instead). Calls are not thread-safe: the
   application serializes calls on a Context. `Handle` gives the raw handle for `Native` calls.
 
 The NuGet package version and native libadbhid version must match; `AdbSession` checks it. Complete

@@ -44,6 +44,8 @@ struct DeviceConfig {
     std::uint32_t connect_timeout_ms{};
     std::uint32_t maximum_report_bytes{};
     std::string agent_directory;
+    adbhid_event_sink event_sink{};
+    void* event_user{};
 };
 
 struct Identity {
@@ -69,12 +71,21 @@ struct ControlRule {
     std::vector<std::uint8_t> bytes;
 };
 
-struct OutputEvent {
-    adbhid_output_kind kind{};
-    std::uint8_t report_type{};
-    std::uint8_t report_id{};
-    std::uint8_t token{};
+/* An event waiting for adbhid_node_poll_event (a Device without an event sink). */
+struct QueuedEvent {
+    adbhid_event_kind kind{};
+    std::uint32_t registration{};
+    adbhid_report_type report_type{};
+    std::uint32_t report_id{};
+    std::uint32_t value{};
+    std::uint32_t control_token{};
     std::vector<std::uint8_t> data;
+};
+
+/* What the events of a uhid device carry besides what the agent sends. */
+struct HidInfo {
+    std::uint32_t registration{};
+    bool report_ids{}; /* its reports start with a Report ID */
 };
 
 using Completion = void (*)(void* user, adbhid_result result, std::int32_t native_status) noexcept;
@@ -160,7 +171,7 @@ class Device final {
     Device& operator=(const Device&) = delete;
 
     /* Rules and CREATE for one uhid device; hid_id is the library's number for it. */
-    adbhid_result register_hid(std::uint16_t hid_id, const Identity& identity,
+    adbhid_result register_hid(std::uint16_t hid_id, const HidInfo& info, const Identity& identity,
                                const std::vector<ControlRule>& rules,
                                const std::uint8_t* descriptor, std::size_t descriptor_length,
                                std::uint32_t control_timeout_ms) noexcept;
@@ -169,8 +180,8 @@ class Device final {
      * appends one). ADBHID_ERR_STALL when the agent refuses it (ENOSPC: 16 rules held). */
     adbhid_result set_rule(std::uint16_t hid_id, std::size_t index, const ControlRule& rule,
                            std::uint32_t control_timeout_ms) noexcept;
-    /* Answers a held request of the uhid device with the token its event carried. One frame is
-     * written; nothing is awaited. */
+    /* Answers a held request of the uhid device with the agent's token. One frame is written;
+     * nothing is awaited, and a uhid device that is gone drops it. Any thread. */
     adbhid_result reply(std::uint16_t hid_id, std::uint8_t token, std::uint8_t action,
                         const std::uint8_t* data, std::size_t length,
                         std::uint32_t send_timeout_ms) noexcept;
@@ -185,9 +196,10 @@ class Device final {
     bool present() const noexcept;
     adbhid_result latched_error(ErrorInfo* detail = nullptr) noexcept;
     /* Takes the oldest event of the uhid device. ADBHID_ERR_TIMEOUT when none. */
-    adbhid_result take_output(std::uint16_t hid_id, OutputEvent* out, bool* dropped) noexcept;
-    /* Puts an event taken by take_output back at the front of its queue. */
-    void requeue_output(std::uint16_t hid_id, OutputEvent&& event) noexcept;
+    adbhid_result take_event(std::uint16_t hid_id, QueuedEvent* out, bool* dropped) noexcept;
+    /* Puts an event taken by take_event back at the front of its queue. */
+    void requeue_event(std::uint16_t hid_id, QueuedEvent&& event) noexcept;
+    bool has_event_sink() const noexcept { return config_.event_sink != nullptr; }
     /* Asks the agent to end and waits for it; the uhid devices go with it. */
     adbhid_result close(std::uint32_t timeout_ms) noexcept;
     std::uint8_t agent_sdk() const noexcept { return agent_sdk_; }
@@ -203,7 +215,7 @@ class Device final {
         std::uint32_t error{};
     };
     struct Queue {
-        std::deque<OutputEvent> events;
+        std::deque<QueuedEvent> events;
         bool dropped{false};
     };
 
@@ -212,6 +224,10 @@ class Device final {
     void handle_bytes(const std::uint8_t* data, std::size_t length) noexcept;
     /* Under mutex_: bytes is type, node and payload. */
     void handle_frame_locked(const std::uint8_t* bytes, std::size_t length) noexcept;
+    /* Under mutex_: the event an OUTPUT frame of node carries, its data inside bytes. False when
+     * the frame is not one the library knows. */
+    bool parse_event_locked(std::uint8_t node, const std::uint8_t* data, std::size_t length,
+                            adbhid_event* event) const noexcept;
     void lose_locked(adbhid_result result, std::int32_t native_status,
                      std::int32_t request) noexcept;
     adbhid_result send_rule(std::uint8_t node, std::uint16_t hid_id, std::size_t index,
@@ -220,6 +236,10 @@ class Device final {
                               std::size_t length, std::uint32_t timeout_ms) noexcept;
     adbhid_result wait_status(std::uint8_t request, std::uint8_t node, std::uint32_t timeout_ms,
                               std::uint32_t* error) noexcept;
+    adbhid_result create_hid(std::uint8_t node, std::uint16_t hid_id, const Identity& identity,
+                             const std::vector<ControlRule>& rules, const std::uint8_t* descriptor,
+                             std::size_t descriptor_length,
+                             std::uint32_t control_timeout_ms) noexcept;
     int node_index(std::uint16_t hid_id) const noexcept;
 
     Runtime* runtime_{};
@@ -242,9 +262,13 @@ class Device final {
     wire::ShellDecoder decoder_;
     std::vector<std::uint8_t> frames_;
     std::array<std::uint16_t, 64> node_hid_{};
+    std::array<HidInfo, 64> node_info_{};
     std::array<Queue, 64> queues_;
     std::uint8_t agent_sdk_{};
 
+    // Held for each write to the connection: a reply from the event sink may come from the event
+    // thread while the caller sends a report. Taken before mutex_, never after it.
+    std::mutex write_mutex_;
     // Write side: one scratch buffer, header room in front of the report payload.
     std::vector<std::uint8_t> scratch_;
     void* pending_user_{};

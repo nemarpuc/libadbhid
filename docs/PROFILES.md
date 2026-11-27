@@ -460,15 +460,16 @@ and a flag set for a descriptor that has no such item is `ADBHID_ERR_PARAM`. An
 Output or Feature report longer than 4096 bytes is `ADBHID_ERR_OVERFLOW`.
 
 - **Output.** What the phone writes (keyboard LEDs, rumble) comes back from
-  `adbhid_node_poll_output` as an `ADBHID_OUTPUT_REPORT` event. Its `report_type`
+  `adbhid_node_poll_event` or the event sink as an `ADBHID_EVENT_OUTPUT_REPORT`
+  ([API.md](API.md#events)). Its `report_type`
   is the uhid report type (`adbhid_report_type`); `report_id` is the Report ID,
   or 0 when the descriptor has none, and the bytes start with the Report ID only
   when the descriptor has them.
 - **Feature.** What the phone's `GET_REPORT` and `SET_REPORT` get is decided by the
   Node's control rules ([API.md](API.md#control-rules)): an `ANSWER` rule replies with
   bytes (`adbhid_node_set_rule_data` changes them at any time), an `ASK` rule lets the
-  program compute the answer with `adbhid_node_reply`. A `SET_REPORT` the phone sends
-  arrives as an `ADBHID_OUTPUT_SET_REPORT` event when a rule accepts or asks. With no
+  program compute the answer with `adbhid_device_control_reply`. A `SET_REPORT` the phone
+  sends arrives as an `ADBHID_EVENT_SET_REPORT` when a rule accepts or asks. With no
   rule the request is refused.
 
 The descriptor is read for what the library needs (the wire length of each report, see

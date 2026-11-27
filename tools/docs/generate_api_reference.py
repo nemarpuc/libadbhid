@@ -48,20 +48,20 @@ PARAMETERS = {
     "adbhid_node_set_rule_data": [
         "`node`: the Node.",
         "`rule_index`: the number of one of the Node's ANSWER rules, in the order of its placement.",
-        "`bytes`: the answer; it starts with the Report ID when the descriptor has them. May be null when `length` is 0.",
-        "`length`: the size of `bytes`, at most 4096.",
+        "`data`: the answer; it starts with the Report ID when the descriptor has them. May be null when `length` is 0.",
+        "`length`: the size of `data`, at most 4096.",
         "`control_timeout_ms`: how long to wait for the agent's reply (required, nonzero)."],
-    "adbhid_node_reply": [
-        "`node`: the Node.",
-        "`token`: the `token` of the event that carried the held request, 1 to 255.",
-        "`action`: an `adbhid_reply_action`.",
-        "`bytes`: the report, for `ADBHID_REPLY_ANSWER` to a GET_REPORT; otherwise null.",
-        "`length`: the size of `bytes`, at most 4096.",
+    "adbhid_device_control_reply": [
+        "`device`: the Device whose event carried the held request.",
+        "`token`: the `control_token` of that event.",
+        "`action`: an `adbhid_control_action`.",
+        "`data`: the report, for `ADBHID_CONTROL_ACTION_ANSWER` to a GET_REPORT; otherwise null.",
+        "`length`: the size of `data`, at most 4096.",
         "`send_timeout_ms`: how long writing the frame may wait (required, nonzero)."],
-    "adbhid_node_poll_output": [
+    "adbhid_node_poll_event": [
         "`node`: the Node.",
-        "`event`: receives the event; `struct_size` must be set (`adbhid_output_event_init` is not provided: assign `sizeof(adbhid_output_event)`).",
-        "`buffer`: receives the report bytes of the event.",
+        "`event`: receives the event; `struct_size` must be set to `sizeof(adbhid_event)`.",
+        "`buffer`: receives the data of the event.",
         "`capacity`: the size of `buffer` in bytes."],
 }
 

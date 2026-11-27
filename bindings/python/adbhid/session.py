@@ -17,7 +17,7 @@ from typing import Callable, Optional, Sequence, cast
 
 from . import initial, native as n
 
-__all__ = ["Session", "Device", "Node", "Output", "ControlRule"]
+__all__ = ["Session", "Device", "Node", "Event", "ControlRule"]
 
 # adb's own defaults: its server listens on 127.0.0.1:5037, and /data/local/tmp is where the shell
 # user may write and execute (docs/QUICKSTART.md).
@@ -35,8 +35,8 @@ class ControlRule:
 
     ``direction`` is ``ADBHID_CONTROL_GET_REPORT`` or ``ADBHID_CONTROL_SET_REPORT``; ``action`` is
     ``ADBHID_CONTROL_ANSWER`` (GET only, replies with ``data``), ``ADBHID_CONTROL_ACCEPT`` (SET
-    only), ``ADBHID_CONTROL_ASK`` (the program replies with ``Node.reply``, within ``timeout_ms``,
-    else ``when_late`` happens) or ``ADBHID_CONTROL_STALL``. ``report_type`` and ``report_id`` match
+    only), ``ADBHID_CONTROL_ASK`` (the program replies with ``Device.control_reply``, within
+    ``timeout_ms``, else ``when_late``, an ``ADBHID_CONTROL_ACTION_*``, happens) or ``ADBHID_CONTROL_STALL``. ``report_type`` and ``report_id`` match
     only when given. The first rule that matches decides; a request no rule matches is refused.
     """
 
@@ -47,6 +47,24 @@ class ControlRule:
     data: bytes = b""
     timeout_ms: int = 0
     when_late: int = 0
+
+
+@dataclass(frozen=True)
+class Event:
+    """One event from the phone's side of a uhid device: ``kind`` is an ``ADBHID_EVENT_*`` value."""
+
+    kind: int
+    registration: int
+    report_type: int
+    report_id: int
+    value: int  # START: the kernel's device flags
+    control_token: int  # nonzero for a held request: answer it with Device.control_reply
+    data: bytes
+
+
+def _event(raw: n.Event, data: bytes) -> Event:
+    return Event(raw.kind, raw.registration, raw.report_type, raw.report_id, raw.value,
+                 raw.control_token, data)
 
 
 def _error(field: str, reason: str) -> n.Error:
@@ -104,14 +122,19 @@ class Session(_Owner):
         return found
 
     def open(self, index: int, options: Optional[n.DeviceOptions] = None, *,
-             agent_directory: str = AGENT_DIRECTORY) -> "Device":
-        """Open device ``index`` of the last ``discover()``; the agent goes to ``agent_directory``."""
+             agent_directory: str = AGENT_DIRECTORY,
+             on_event: Optional[Callable[["Device", Event], None]] = None) -> "Device":
+        """Open device ``index`` of the last ``discover()``; the agent goes to ``agent_directory``.
+
+        With ``on_event`` the events are not queued: it is called as ``on_event(device, event)`` on
+        the thread that reads the connection, and may call only ``device.control_reply``.
+        """
         if not self._discovery or index >= self.library.adbhid_discovery_count(self._discovery):
             raise IndexError("no such device in the last discover()")
         info = self.library.adbhid_discovery_get(self._discovery, index)
         directory = agent_directory.encode()
         device = Device(self, info, options or initial.device_options(agent_directory=directory),
-                        keep=directory)
+                        keep=directory, on_event=on_event)
         self._adopt(device)
         return device
 
@@ -144,12 +167,21 @@ class Session(_Owner):
 
 
 class Device(_Owner):
-    def __init__(self, session: Session, info, options: n.DeviceOptions, keep: bytes = b"") -> None:
+    def __init__(self, session: Session, info, options: n.DeviceOptions, keep: bytes = b"",
+                 on_event: Optional[Callable[["Device", Event], None]] = None) -> None:
         super().__init__()
         self._keep = keep
         self.session = session
         self._registrations = 0
         self.raw = n.DeviceP()
+        if on_event is not None:
+            def sink(_user, pointer) -> None:
+                raw = pointer.contents
+                on_event(self, _event(raw, c.string_at(raw.data, raw.length) if raw.length else b""))
+
+            self._sink = n.EventSink(sink)  # the library calls it until the Device is closed
+            options = n.DeviceOptions.from_buffer_copy(options)
+            options.event_sink = self._sink
         session._check(session.library.adbhid_device_open(session.raw, info, c.byref(options),
                                                           c.byref(self.raw)))
 
@@ -205,7 +237,7 @@ class Device(_Owner):
                 table[i].match_report_id, table[i].report_id = 1, rule.report_id
             table[i].timeout_ms, table[i].when_late = rule.timeout_ms, rule.when_late
             if rule.data:
-                table[i].bytes, table[i].length = c.cast(buffer, c.POINTER(c.c_uint8)), len(rule.data)
+                table[i].data, table[i].length = c.cast(buffer, c.POINTER(c.c_uint8)), len(rule.data)
         spec = n.SpecP()
         self.session._check(getattr(library, create)(c.byref(options), c.byref(spec)))
         try:
@@ -230,23 +262,21 @@ class Device(_Owner):
     def mouse(self, options=None, **kw) -> "MouseNode":
         return cast(MouseNode, self.node("mouse", options, **kw))
 
+    def control_reply(self, token: int, action: int, data: bytes = b"",
+                      timeout_ms: int = n.ADBHID_SEND_TIMEOUT_MS) -> None:
+        """Answer the request an ASK rule holds (``Event.control_token``):
+        ``ADBHID_CONTROL_ACTION_ANSWER`` with the report for a GET_REPORT (no data accepts a
+        SET_REPORT), ``ADBHID_CONTROL_ACTION_STALL`` or ``ADBHID_CONTROL_ACTION_DROP``."""
+        buffer = (c.c_uint8 * max(len(data), 1)).from_buffer_copy(data.ljust(max(len(data), 1), b"\0"))
+        self.session._check(self.session.library.adbhid_device_control_reply(
+            self.raw, token, action, buffer, len(data), timeout_ms))
+
     def close(self) -> None:
         self._close_children()
         if self.raw:
             t = self.session.timeout_ms
             self.session.library.adbhid_device_close(self.raw, t, n.ADBHID_DRAIN_TIMEOUT_MS)
             self.raw = n.DeviceP()
-
-
-@dataclass(frozen=True)
-class Output:
-    """One event from the device side of a Node: ``kind`` is an ``ADBHID_OUTPUT_*`` value."""
-
-    kind: int
-    report_type: int
-    report_id: int
-    data: bytes
-    token: int = 0  # nonzero for a request an ASK rule holds: answer it with Node.reply
 
 
 class Node:
@@ -263,21 +293,20 @@ class Node:
     def submit_blocking(self, timeout_ms: int = n.ADBHID_SEND_TIMEOUT_MS) -> None:
         self._check(self._library.adbhid_node_submit_blocking(self.raw, timeout_ms))
 
-    def poll_output(self, capacity: int = 4096) -> Optional[Output]:
-        """The oldest event the phone sent to this Node (LEDs, rumble, open, close, a held GET_REPORT
-        or SET_REPORT, start, stop), or None.
+    def poll_event(self, capacity: int = 4096) -> Optional[Event]:
+        """The oldest waiting event of this Node's uhid device (LEDs, rumble, open, close, a held
+        GET_REPORT or SET_REPORT, start, stop), or None. Not for a Device opened with ``on_event``.
 
         With ``Session`` (an internal event thread) events arrive by themselves.
         """
-        event = n.OutputEvent()
-        event.struct_size = c.sizeof(n.OutputEvent)
+        event = n.Event()
+        event.struct_size = c.sizeof(n.Event)
         buffer = (c.c_uint8 * capacity)()
-        result = self._library.adbhid_node_poll_output(self.raw, c.byref(event), buffer, capacity)
+        result = self._library.adbhid_node_poll_event(self.raw, c.byref(event), buffer, capacity)
         if result == n.ADBHID_ERR_TIMEOUT:
             return None
         self._check(result)
-        return Output(event.kind, event.report_type, event.report_id, bytes(buffer[:event.length]),
-                      event.token)
+        return _event(event, bytes(buffer[:event.length]))
 
     def set_rule_data(self, rule_index: int, data: bytes = b"",
                       timeout_ms: int = n.ADBHID_CONTROL_TIMEOUT_MS) -> None:
@@ -289,14 +318,6 @@ class Node:
         buffer = (c.c_uint8 * max(len(data), 1)).from_buffer_copy(data.ljust(max(len(data), 1), b"\0"))
         self._check(self._library.adbhid_node_set_rule_data(
             self.raw, rule_index, buffer, len(data), timeout_ms))
-
-    def reply(self, token: int, action: int, data: bytes = b"",
-              timeout_ms: int = n.ADBHID_SEND_TIMEOUT_MS) -> None:
-        """Answer the request an ASK rule holds (``Output.token``): ``ADBHID_REPLY_ANSWER`` with the
-        report for a GET_REPORT (no bytes accepts a SET_REPORT), ``ADBHID_REPLY_STALL`` or
-        ``ADBHID_REPLY_DROP``."""
-        buffer = (c.c_uint8 * max(len(data), 1)).from_buffer_copy(data.ljust(max(len(data), 1), b"\0"))
-        self._check(self._library.adbhid_node_reply(self.raw, token, action, buffer, len(data), timeout_ms))
 
     def battery(self, strength: int) -> None:
         self._check(self._library.adbhid_battery_update(self.raw, strength))

@@ -147,7 +147,7 @@ the adb stream batches them. The bench is `apps/aoahid_uhid_latency` in the auth
 
 - The latency of `shell,v2:` against `exec:` (design goal G2).
 - End-to-end latency over wireless debugging.
-- The round trip of an `ASK` control rule (a `GET_REPORT` held until `adbhid_node_reply`).
+- The round trip of an `ASK` control rule (a `GET_REPORT` held until `adbhid_device_control_reply`).
 - The cost of `validate_reports`.
 
 [TARGET_MATRIX.md](TARGET_MATRIX.md) lists what was confirmed on hardware.
