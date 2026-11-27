@@ -794,9 +794,10 @@ void test_event_sink(const adbhid_event_mode mode) {
     for (std::uint32_t i = 0U; i < kRounds; ++i) {
         const auto token = static_cast<std::uint8_t>(i + 1U);
         const bool get = (i % 2U) == 0U;
+        const auto kind = static_cast<std::uint8_t>(get ? ADBHID_FRAME_OUT_GET_REPORT
+                                                        : ADBHID_FRAME_OUT_SET_REPORT);
         ADBHID_CHECK(s.server.push_output(
-            node, get ? ADBHID_FRAME_OUT_GET_REPORT : ADBHID_FRAME_OUT_SET_REPORT,
-            ADBHID_REPORT_TYPE_FEATURE, 1U,
+            node, kind, ADBHID_REPORT_TYPE_FEATURE, 1U,
             get ? std::vector<std::uint8_t>{} : std::vector<std::uint8_t>{0x01U, 0x07U}, token));
         ADBHID_CHECK(adbhid_raw_submit(s.node, report, 2U, sim::kSendTimeoutMs) == ADBHID_OK);
     }

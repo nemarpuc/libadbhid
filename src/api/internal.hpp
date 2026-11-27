@@ -264,8 +264,21 @@ class ModeMutexGuard final {
 };
 
 bool valid_boolean(std::uint32_t value) noexcept;
-bool valid_struct(const void* value, std::uint32_t actual_size, std::uint32_t expected_size,
-                  const char* field) noexcept;
+/* Refuses and records a null pointer or another struct_size. Inline, so that a static analyzer
+ * sees at each call site that a null pointer does not get past it. */
+inline bool valid_struct(const void* value, const std::uint32_t actual_size,
+                         const std::uint32_t expected_size, const char* field) noexcept {
+    if (value == nullptr) {
+        set_error(ADBHID_ERR_PARAM, field, "The required structure pointer is null.");
+        return false;
+    }
+    if (actual_size != expected_size) {
+        set_error(ADBHID_ERR_PARAM, field,
+                  "struct_size must equal the size of the ABI structure used by this release.");
+        return false;
+    }
+    return true;
+}
 
 adbhid_result serialize_node(struct adbhid_node* node, std::uint8_t* report, std::size_t capacity,
                              std::size_t* report_length) noexcept;
