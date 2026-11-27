@@ -89,5 +89,5 @@ Uncovered lines are listed in [tests/README.md](../tests/README.md#coverage).
 
 ## Known platform differences {#known-platform-differences}
 
-None recorded. The library has not yet run on the Windows and macOS CI runners; any difference found there is
-to be listed here and in [tests/README.md](../tests/README.md#known-platform-differences) with the test name.
+None recorded. The library's tests run on the Linux, macOS and Windows CI runners (the agent test on Linux only);
+any difference found there is to be listed here and in [tests/README.md](../tests/README.md#known-platform-differences) with the test name.

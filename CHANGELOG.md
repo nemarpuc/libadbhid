@@ -35,6 +35,10 @@ This release breaks the ABI and the source API of 0.1.1.
   `when_late` reply was then delayed until other input arrived.
 - `adbhid_device_open` fails when the Device cannot be added to the Context, instead of opening a Device whose events
   are never read.
+- In caller-poll mode, `adbhid_node_submit_blocking` no longer waits up to 1 ms after writing a report.
+- `adbhid_node_submit_blocking` returns `ADBHID_ERR_BUSY` at once for a Node whose registration is staged, instead of
+  retrying until `ADBHID_ERR_TIMEOUT`.
+- Errors of an unfinished report name the `INPUT` frame in `request`, not an AOA request number.
 
 ## [0.1.1] - 2026-11-23
 

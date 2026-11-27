@@ -167,10 +167,6 @@ adbhid_result ADBHID_CALL adbhid_node_open(adbhid_device* device, adbhid_spec* s
         node->device = device;
         node->spec = spec;
         node->registration = registration;
-        node->active_completion_mutex =
-            device->context->options.event_mode == ADBHID_EVENT_INTERNAL_THREAD
-                ? &node->completion_mutex
-                : nullptr;
         node->identity.name = placement->identity.name;
         node->identity.phys = placement->identity.phys != nullptr ? placement->identity.phys : "";
         node->identity.uniq = placement->identity.uniq != nullptr ? placement->identity.uniq : "";

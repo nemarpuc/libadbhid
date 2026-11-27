@@ -12,12 +12,14 @@ latency has been measured yet (see [Not measured](#not-measured)).
   afterwards. Raw reports are copied once.
 - One report is one `send_all` of one shell packet holding one `INPUT` frame.
   Reports are never split, and no acknowledgement is waited for.
-- The send path allocates nothing and takes no lock: the write side belongs to the
-  caller, and the reader thread never touches Node state.
+- The send path allocates nothing. It takes two mutexes of the Device, one to check the
+  connection and one to write, which nothing else holds unless the reader thread or a
+  control reply is active at that moment. The reader thread never touches Node state.
 - On the phone, the agent does one `read()` of standard input and one `write()` of
   `UHID_INPUT2` per report. It has one thread and a `poll(2)` loop; nothing is
   queued inside it.
 - Caller-poll mode creates no library thread and takes no Context mutex.
+  `adbhid_node_submit_blocking` reads only what has already arrived, so it adds no wait.
   Internal-thread mode adds the Context mutex and a mutex per Device for the
   state the reader thread shares.
 - The internal thread waits in `poll(2)` until a Device's socket or the wake-up
@@ -85,7 +87,7 @@ separately characterized correlation method. `adb shell getevent -t` timestamps 
 on the phone's own clock, which is the usual way to take `t5`.
 
 Caller-poll mode has one conditional scheduling bound: output events and `STATUS` answers
-are read only inside `adbhid_context_poll` (and inside the calls that wait). If the
+are read only inside `adbhid_context_poll` (and inside `adbhid_node_submit_blocking` and the calls that wait for the agent). If the
 application guarantees a poll no later than `G` after an event arrives, the delay from
 arrival to handling is in `[0, G]`. Sending reports does not depend on polling. Internal-thread
 mode removes the `G` term and substitutes the operating system's scheduling of the library's thread.
@@ -112,7 +114,7 @@ time, CPU use, and latency must never be reported as release-build performance.
 ## Choosing the lower-overhead path
 
 Use caller-poll mode when the application already has an event loop and can serialize every
-call for the Context. It creates no library thread and takes no library lock. The application must
+call for the Context. It creates no library thread, so no lock is contended. The application must
 call `adbhid_context_poll` often enough for output events and `STATUS` answers to be read when it
 uses them.
 

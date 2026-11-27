@@ -12,10 +12,8 @@
 #include <limits>
 
 using adb::detail::consume_completion;
-using adb::detail::current_deferred_error;
 using adb::detail::finish_transport_result;
 using adb::detail::has_non_neutral_state;
-using adb::detail::latch_context_error;
 using adb::detail::poll_until_idle;
 using adb::detail::preflight_context;
 using adb::detail::report_id;
@@ -154,18 +152,6 @@ adbhid_result ADBHID_CALL adbhid_node_submit(adbhid_node* node,
                 ADBHID_FRAME_INPUT, 0U, static_cast<std::uint32_t>(report_length));
         }
         return result;
-    }
-    if (result == ADBHID_OK &&
-        node->device->context->options.event_mode == ADBHID_EVENT_CALLER_POLL &&
-        node->transfer_inflight.load(std::memory_order_acquire)) {
-        const adbhid_result poll_result = node->device->context->runtime->poll(0U);
-        if (poll_result != ADBHID_OK) {
-            latch_context_error(
-                node->device->context,
-                current_deferred_error(poll_result, "context.event_pump",
-                                       "The opportunistic caller-poll event handler failed after "
-                                       "accepting the report."));
-        }
     }
     adb::detail::clear_error();
     return result;

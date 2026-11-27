@@ -28,10 +28,11 @@ a `ShellDecoder`, and the sync packets. No socket type appears above
 | --- | --- | --- |
 | `adbhid_context::mutex` | `devices`, `graveyard`, `deferred_error`, `event_thread_error` | Taken through `active_state_mutex`, which is null in caller-poll mode, so `ModeMutexGuard` (`src/api/internal.hpp`) locks nothing there. |
 | `Runtime::devices_mutex_` | The list of open transport Devices | `Runtime::poll` holds it while it dispatches, so a Device cannot be removed in the middle of a dispatch. Open and close paths only otherwise. |
-| `Device::mutex_` | What the reader and the caller share: `present_`, the latched error, `status_`, the output queues, the HELLO fields, the exit state | `condition_` is notified when any of them changes. The write side (`scratch_`, the pending report) is the caller's alone and needs no lock. |
+| `Device::write_mutex_` | Each write to the connection | A control reply from the event sink may come from the reader thread while the caller sends. |
+| `Device::mutex_` | What the reader and the caller share: `present_`, the latched error, `status_`, the event queues, the uhid device table, the HELLO fields, the exit state | `condition_` is notified when any of them changes. The report being built (`scratch_`) is the caller's alone. The event sink runs with this mutex released. |
 
-Order: the Context mutex is taken before `devices_mutex_`, and that before a
-Device's `mutex_`. Nothing takes them the other way round.
+Order: the Context mutex is taken before `devices_mutex_`, that before a Device's
+`write_mutex_`, and that before its `mutex_`. Nothing takes them the other way round.
 
 Profile calls need no lock: a mutator returns `ADBHID_ERR_BUSY` while
 `transfer_inflight` is set (`usable` in `src/profiles/state_support.hpp`), and the
@@ -95,7 +96,7 @@ Per report:
 
 `adbhid_node_submit_blocking` repeats submit until no dirty report remains, within its
 timeout (`poll_until_idle`, `src/api/node_ops.cpp`); in caller-poll mode it also runs
-`Runtime::poll` for 1 ms between attempts so output frames keep being read.
+`Runtime::poll` without waiting after each report so the phone's frames keep being read.
 
 ## Registration and the agent
 

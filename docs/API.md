@@ -572,7 +572,7 @@ The details of the calling thread's last result.
 
 **Threads:** The record belongs to the calling thread; do not pass it to another.
 
-**Returns:** Never null. Results of report transfers completed on the event thread are not here; they come back from a later call (see "Results" above), ADBHID_OK and ADBHID_ERR_* alike.
+**Returns:** Never null. What the event thread reads (an error from the agent, a lost connection) is not recorded here; it comes back from a later call (see "Results" above).
 
 #### adbhid_result_name
 
@@ -642,7 +642,7 @@ Reads from the Devices' connections in ADBHID_EVENT_CALLER_POLL mode.
 
 **Ownership:** Nothing is kept or handed over.
 
-**Blocking:** Waits up to timeout_ms (zero only handles what is ready) for data from any Device, handles every frame that has arrived (output events, errors, a closed connection) and returns.
+**Blocking:** Waits up to timeout_ms (zero only handles what is ready) for data from any Device, handles every frame that has arrived (events, errors, a closed connection) and returns.
 
 **Threads:** Context domain; ADBHID_EVENT_CALLER_POLL only.
 
@@ -658,7 +658,7 @@ Closes every Device and frees the Context.
 
 - `context`: the Context.
 - `control_timeout_ms`: the deadline of each request the other side answers, in milliseconds; zero is `ADBHID_ERR_UNSET_FIELD`.
-- `drain_timeout_ms`: how long to wait for transfers in flight, in milliseconds (see Blocking); zero is `ADBHID_ERR_UNSET_FIELD`.
+- `drain_timeout_ms`: how long the neutral reports may take, in milliseconds (see Blocking); zero is `ADBHID_ERR_UNSET_FIELD`.
 
 **Ownership:** Closes every open Device as adbhid_device_close does, then frees the Context.
 
@@ -678,7 +678,7 @@ Retries adbhid_context_destroy until the Context is gone or the time is up.
 
 - `context`: the Context.
 - `control_timeout_ms`: the deadline of each request the other side answers, in milliseconds; zero is `ADBHID_ERR_UNSET_FIELD`.
-- `drain_timeout_ms`: how long to wait for transfers in flight, in milliseconds (see Blocking); zero is `ADBHID_ERR_UNSET_FIELD`.
+- `drain_timeout_ms`: how long the neutral reports may take, in milliseconds (see Blocking); zero is `ADBHID_ERR_UNSET_FIELD`.
 - `timeout_ms`: the deadline of the whole call, in milliseconds; zero is `ADBHID_ERR_UNSET_FIELD`.
 
 **Ownership:** Nothing is kept or handed over.
@@ -799,7 +799,7 @@ Closes a Device with its Nodes.
 
 - `device`: the Device.
 - `control_timeout_ms`: the deadline of each request the other side answers, in milliseconds; zero is `ADBHID_ERR_UNSET_FIELD`.
-- `drain_timeout_ms`: how long to wait for transfers in flight, in milliseconds (see Blocking); zero is `ADBHID_ERR_UNSET_FIELD`.
+- `drain_timeout_ms`: how long the neutral reports may take, in milliseconds (see Blocking); zero is `ADBHID_ERR_UNSET_FIELD`.
 
 **Ownership:** Closes every Node (as adbhid_node_close does), ends the agent (which removes the uhid devices) and closes the connection. It never returns ADBHID_CLOSE_PENDING.
 
@@ -1143,7 +1143,7 @@ Opens a Node of spec at placement.
 
 - `device`: the Device.
 - `spec`: the Spec.
-- `placement`: where the Node goes: a nonzero `registration` number and `reserve_slot` 0 or 1; start from `adbhid_node_placement_init`.
+- `placement`: where the Node goes: a nonzero `registration` number, the `identity` of its uhid device and optional control rules; start from `adbhid_node_placement_init`.
 - `timeouts`: the waits of the registration change; both are required; start from `adbhid_commit_timeouts_init`.
 - `out_node`: receives the new Node; set to null first and left null when the call fails.
 
@@ -1286,7 +1286,7 @@ adbhid_result adbhid_node_submit(adbhid_node* node, uint32_t send_timeout_ms);
 Queues the Node's current state as a report.
 
 - `node`: the Node.
-- `send_timeout_ms`: the deadline of the queued request-57 transfer, in milliseconds; zero is `ADBHID_ERR_UNSET_FIELD`.
+- `send_timeout_ms`: how long writing the report may wait for room in the connection, in milliseconds; zero is `ADBHID_ERR_UNSET_FIELD`.
 
 **Ownership:** The report is built in the library's own send buffer.
 
@@ -1313,7 +1313,7 @@ Sends reports until the Node's state has been delivered.
 
 **Threads:** Context domain.
 
-**Returns:** ADBHID_OK; ADBHID_ERR_PARAM for an invalid Node; ADBHID_ERR_UNSET_FIELD for a zero timeout; ADBHID_ERR_TIMEOUT when timeout_ms passed first; a transport error of a transfer.
+**Returns:** ADBHID_OK; ADBHID_ERR_PARAM for an invalid Node; ADBHID_ERR_UNSET_FIELD for a zero timeout; ADBHID_ERR_BUSY when the Node's registration is staged; ADBHID_ERR_TIMEOUT when timeout_ms passed first; a transport error of a report.
 
 ### Input
 
@@ -1613,12 +1613,12 @@ Sends one report of a Raw Spec's Node.
 - `node`: the Node.
 - `report`: the report as it goes on the wire, with its Report ID byte when it has one.
 - `length`: its length in bytes.
-- `send_timeout_ms`: the deadline of the queued request-57 transfer, in milliseconds; zero is `ADBHID_ERR_UNSET_FIELD`.
+- `send_timeout_ms`: how long writing the report may wait for room in the connection, in milliseconds; zero is `ADBHID_ERR_UNSET_FIELD`.
 
 **Ownership:** Copies report.
 
-**Blocking:** Queues the report and returns; send_timeout_ms is the deadline of its transfer.
+**Blocking:** Writes the report to the adb connection and returns. It does not wait for the device. send_timeout_ms is how long the write may wait for room in the connection.
 
 **Threads:** Context domain.
 
-**Returns:** ADBHID_OK; ADBHID_ERR_PARAM for a Node that is not Raw, a null report, a Report ID or length the Spec does not accept, or nonzero padding bits; ADBHID_ERR_UNSET_FIELD for a zero timeout; ADBHID_ERR_BUSY while the Node's report is in flight or the pool is full; a transport error of this or an earlier transfer.
+**Returns:** ADBHID_OK; ADBHID_ERR_PARAM for a Node that is not Raw, a null report, a Report ID or length the Spec does not accept, or nonzero padding bits; ADBHID_ERR_UNSET_FIELD for a zero timeout; ADBHID_ERR_BUSY when the Node's registration is staged; ADBHID_ERR_TIMEOUT when the connection stayed full; a transport error of this or an earlier report.

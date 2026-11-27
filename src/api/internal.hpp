@@ -355,13 +355,6 @@ struct adbhid_device {
     std::atomic<bool> closing{false};
     adbhid_result close_result{ADBHID_OK};
     adb::detail::DeferredError close_error;
-    // Pool-slot release signal. Every report completion bumps the generation
-    // (its slot is already free by then); a submit_blocking caller that found
-    // every slot taken waits for the next bump instead of polling.
-    std::mutex slot_mutex;
-    std::condition_variable slot_cv;
-    std::atomic<std::uint32_t> slot_waiters{0U};
-    std::atomic<std::uint64_t> slot_generation{0U};
 };
 
 struct adbhid_node {
@@ -376,10 +369,6 @@ struct adbhid_node {
     adb::transport::Identity identity;
     std::vector<adb::transport::ControlRule> rules;
     std::atomic<bool> transfer_inflight{false};
-    std::atomic<std::uint32_t> completion_waiters{0U};
-    std::mutex completion_mutex;
-    std::mutex* active_completion_mutex{};
-    std::condition_variable completion_cv;
     std::atomic<adbhid_result> completion_result{ADBHID_OK};
     std::atomic<std::int32_t> completion_native_status{0};
     std::atomic<std::uint32_t> completion_report_length{0U};

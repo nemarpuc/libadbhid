@@ -377,6 +377,10 @@ void test_shared_registration() {
     ADBHID_CHECK(s.server.created().empty()); // staged: nothing sent inside a batch
     ADBHID_CHECK(adbhid_keyboard_key(first, 0x04U, 1U) == ADBHID_ERR_BUSY ||
                  adbhid_keyboard_key(first, 0x04U, 1U) == ADBHID_OK);
+    // A staged Node has nowhere to send to: that is said at once, not after the timeout.
+    const auto before = std::chrono::steady_clock::now();
+    ADBHID_CHECK(adbhid_node_submit_blocking(first, 5000U) == ADBHID_ERR_BUSY);
+    ADBHID_CHECK(std::chrono::steady_clock::now() - before < std::chrono::seconds(2));
     ADBHID_CHECK(adbhid_device_batch_end(s.device, timeouts) == ADBHID_OK);
     ADBHID_CHECK(s.server.created().size() == 1U);
     // A different identity in the same registration is refused.

@@ -391,7 +391,7 @@ void transfer_complete(void* user, const adbhid_result result,
     // is unknown.
     const bool may_have_applied = accepted_by_transport && result != ADBHID_ERR_STALL;
     // The battery report never touches input state. Like input, a refused
-    // transfer stays pending and an uncertain one is not sent again.
+    // report stays pending and an uncertain one is not sent again.
     const bool battery_report = node->submitted_battery;
     node->submitted_battery = false;
     bool lifecycle_report_complete = true;
@@ -400,7 +400,7 @@ void transfer_complete(void* user, const adbhid_result result,
     } else if (!may_have_applied) {
         node->dirty = true;
     } else if (auto* mouse = state<MouseState>(node); mouse != nullptr) {
-        // A timed-out/cancelled control transfer may have reached the device.
+        // A report that timed out partly written may have reached the phone.
         // Consuming the submitted relative component prevents an unsafe retry
         // from applying the same movement twice.
         mouse->dx -= node->submitted_dx;
@@ -461,8 +461,8 @@ void transfer_complete(void* user, const adbhid_result result,
         node->dirty = false;
     }
     if (!battery_report && may_have_applied && (result != ADBHID_OK || lifecycle_report_complete)) {
-        // An accepted terminal transfer may have reached the target even when
-        // completion is uncertain. Consume its edge baseline so a later
+        // An accepted report may have reached the target even when its result
+        // is uncertain. Consume its edge baseline so a later
         // opposite transition can release any state the target may hold.
         consume_lifecycle_transitions(node);
     }
@@ -470,8 +470,8 @@ void transfer_complete(void* user, const adbhid_result result,
         if (result == ADBHID_OK) {
             node->emitted_non_neutral = node->submitted_non_neutral;
         } else {
-            // A terminal callback cannot establish whether the target applied
-            // an OUT transfer. Preserve any possible held state so close emits
+            // A failed write does not tell whether the target applied the
+            // report. Preserve any possible held state so close emits
             // a conservative neutral report if the link still exists.
             node->emitted_non_neutral = node->emitted_non_neutral || node->submitted_non_neutral;
         }
@@ -481,9 +481,8 @@ void transfer_complete(void* user, const adbhid_result result,
     node->submitted_wheel = 0;
     node->submitted_pan = 0;
     node->submitted_non_neutral = false;
-    // A callback may run on the Context's internal event thread. Publish every
-    // diagnostic component with the completion result so the application
-    // caller can reconstruct its own thread-local error record later.
+    // Publish every diagnostic component with the completion result, so the next call on the Node
+    // can reconstruct its error record.
     node->completion_native_status.store(native_status, std::memory_order_relaxed);
     node->completion_report_length.store(static_cast<std::uint32_t>(node->submitted_report_length),
                                          std::memory_order_relaxed);
@@ -491,30 +490,7 @@ void transfer_complete(void* user, const adbhid_result result,
     node->submitted_report_length = 0U;
     node->submitted_report_id = 0U;
     node->completion_result.store(result, std::memory_order_release);
-    // The transport freed this report's pool slot before calling back.
-    if (adbhid_device* device = node->device; device != nullptr) {
-        device->slot_generation.fetch_add(1U);
-        if (device->slot_waiters.load() != 0U) {
-            // A waiter checks the generation under this mutex; taking it here
-            // means the notify cannot land between its check and its wait.
-            const std::lock_guard<std::mutex> lock(device->slot_mutex);
-            device->slot_cv.notify_all();
-        }
-    }
-    // Internal-thread mode publishes while holding the same mutex every
-    // Node-destruction path uses as a callback-exit barrier. Caller-poll mode
-    // stores a null active mutex: its callback runs synchronously inside the
-    // caller's synchronization domain and acquires no lock. A closer may
-    // observe transfer_inflight=false immediately in internal-thread mode, but
-    // it cannot destroy the Node until this guard has released. Do not access
-    // node after this block.
-    {
-        const ModeMutexGuard guard(node->active_completion_mutex);
-        node->transfer_inflight.store(false, std::memory_order_release);
-        if (node->completion_waiters.load(std::memory_order_acquire) != 0U) {
-            node->completion_cv.notify_all();
-        }
-    }
+    node->transfer_inflight.store(false, std::memory_order_release);
 }
 
 } // namespace adb::detail

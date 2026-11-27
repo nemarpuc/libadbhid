@@ -49,10 +49,6 @@ void release_node_storage(adbhid_node* node) noexcept {
     if (node == nullptr) {
         return;
     }
-    // Only internal-thread mode can race Node teardown against its callback.
-    // Caller-poll callbacks execute inside the caller's synchronization domain,
-    // so its null active mutex deliberately keeps teardown lock-free too.
-    { const adb::detail::ModeMutexGuard callback_exit(node->active_completion_mutex); }
     node->closed = true;
     static_cast<void>(adb::detail::release_spec(node->spec));
     node->spec = nullptr;
@@ -113,7 +109,7 @@ adb::detail::DeferredError destroy_drained_device(adbhid_device* device) noexcep
     if (!graph_drained(device)) {
         return make_deferred_error(
             DeferredErrorInput{adb::transport::ErrorInfo{ADBHID_CLOSE_PENDING, 0, 0, 0U, 0U, 0U},
-                               "device.close", "Terminal transfer callbacks have not drained."});
+                               "device.close", "A report of the Device is still being written."});
     }
 
     // One destroy for each uhid device the phone has, owed or applied, however many Nodes share it.

@@ -62,7 +62,7 @@ configuration, key layout, or OEM.
    enabled, the four Global items are emitted for that field and reset right
    after it.
 6. **Neutral on close.** Closing a Node sends its release/neutral state before
-   request 55, if the device is still present.
+   the uhid device is destroyed, if the phone is still connected.
 7. **Edge guard.** A press/release (or down/up, tool) edge stays pending until
    a report carrying it has been accepted. The opposite edge is rejected with
    `ADBHID_ERR_BUSY` until then, so a quick tap is never lost by coalescing.

@@ -122,76 +122,37 @@ adbhid_result poll_until_idle(adbhid_node* node, const std::uint32_t timeout_ms,
     if (preflight != ADBHID_OK)
         return preflight;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    do {
-        // Set when every pool slot is taken by other Nodes: this Node has no
-        // transfer of its own to wait for, so it waits for any slot instead.
-        bool pool_busy = false;
-        std::uint64_t slot_generation = 0U;
-        if (!node->transfer_inflight.load(std::memory_order_acquire)) {
-            const adbhid_result completion = consume_completion(node, "node.completion");
-            if (completion != ADBHID_OK)
-                return completion;
-            if (drop_battery) {
-                node->battery_dirty = false;
-            }
-            if (!node->dirty && !node->battery_dirty)
-                return ADBHID_OK;
-            slot_generation = node->device->slot_generation.load();
-            // The blocking timeout also bounds each report it sends: what is left of it.
-            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                  deadline - std::chrono::steady_clock::now())
-                                  .count();
-            const std::uint32_t send_timeout_ms = static_cast<std::uint32_t>(std::clamp<long long>(
-                left, 1LL, static_cast<long long>(std::numeric_limits<std::uint32_t>::max())));
-            const adbhid_result submit = adbhid_node_submit(node, send_timeout_ms);
-            if (submit != ADBHID_OK && submit != ADBHID_ERR_BUSY)
-                return submit;
-            pool_busy = submit == ADBHID_ERR_BUSY &&
-                        !node->transfer_inflight.load(std::memory_order_acquire);
+    for (;;) {
+        const adbhid_result completion = consume_completion(node, "node.completion");
+        if (completion != ADBHID_OK)
+            return completion;
+        if (drop_battery) {
+            node->battery_dirty = false;
         }
+        if (!node->dirty && !node->battery_dirty)
+            return ADBHID_OK;
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              deadline - std::chrono::steady_clock::now())
+                              .count();
+        if (left <= 0)
+            break;
+        // The blocking timeout also bounds each report it sends: what is left of it.
+        const std::uint32_t send_timeout_ms = static_cast<std::uint32_t>(
+            std::min<long long>(left, std::numeric_limits<std::uint32_t>::max()));
+        const adbhid_result submit = adbhid_node_submit(node, send_timeout_ms);
+        if (submit != ADBHID_OK)
+            return submit;
+        // The report is written; without a thread, take what the phone has sent meanwhile.
         if (node->device->context->options.event_mode == ADBHID_EVENT_CALLER_POLL) {
-            const adbhid_result poll = node->device->context->runtime->poll(1U);
+            const adbhid_result poll = node->device->context->runtime->poll(0U);
             if (poll != ADBHID_OK && poll != ADBHID_ERR_TIMEOUT) {
                 return finish_transport_result(poll, "context.poll",
                                                "connection event handling failed.", node);
             }
-        } else if (pool_busy) {
-            // Woken by the next completion on this Device (see
-            // transfer_complete()); a bump before this wait makes it return
-            // at once, so no release is missed. The quantum only rechecks
-            // Context errors.
-            adbhid_device* device = node->device;
-            std::unique_lock<std::mutex> lock(device->slot_mutex);
-            device->slot_waiters.fetch_add(1U);
-            const auto quantum = std::chrono::steady_clock::now() + std::chrono::milliseconds(10U);
-            static_cast<void>(device->slot_cv.wait_until(
-                lock, std::min(deadline, quantum), [device, slot_generation]() noexcept {
-                    return device->slot_generation.load() != slot_generation;
-                }));
-            device->slot_waiters.fetch_sub(1U);
-            lock.unlock();
-            const adbhid_result event_error = preflight_context(node->device->context);
-            if (event_error != ADBHID_OK)
-                return event_error;
-        } else {
-            std::unique_lock<std::mutex> lock(node->completion_mutex);
-            node->completion_waiters.fetch_add(1U, std::memory_order_acq_rel);
-            const auto quantum = std::chrono::steady_clock::now() + std::chrono::milliseconds(10U);
-            static_cast<void>(node->completion_cv.wait_until(
-                lock, std::min(deadline, quantum), [node]() noexcept {
-                    return !node->transfer_inflight.load(std::memory_order_acquire);
-                }));
-            node->completion_waiters.fetch_sub(1U, std::memory_order_acq_rel);
-            // Do not nest the Context mutex below the per-Node completion
-            // mutex. The event thread publishes Context errors independently.
-            lock.unlock();
-            const adbhid_result event_error = preflight_context(node->device->context);
-            if (event_error != ADBHID_OK)
-                return event_error;
         }
-    } while (std::chrono::steady_clock::now() < deadline);
+    }
     set_error(ADBHID_ERR_TIMEOUT, "node.submit_blocking",
-              "The report sequence did not reach a terminal callback before the deadline.", 0, 57,
+              "The report sequence was not finished before the deadline.", 0, ADBHID_FRAME_INPUT,
               node->hid_id, report_id(node), 0U,
               static_cast<std::uint32_t>(node->spec->layout.wire_bytes));
     adb::detail::set_error_node(node->node_id);
@@ -228,8 +189,8 @@ adbhid_result drain_node_for_close(adbhid_node* node,
         if (!node->transfer_inflight.load(std::memory_order_acquire))
             return false;
         set_error(ADBHID_CLOSE_PENDING, "node.close",
-                  "A report transfer of the Node was still in flight at the close deadline.", 0, 57,
-                  node->hid_id, report_id(node), 0U,
+                  "A report of the Node was still being written at the close deadline.", 0,
+                  ADBHID_FRAME_INPUT, node->hid_id, report_id(node), 0U,
                   static_cast<std::uint32_t>(node->spec->layout.wire_bytes));
         adb::detail::set_error_node(node->node_id);
         return true;

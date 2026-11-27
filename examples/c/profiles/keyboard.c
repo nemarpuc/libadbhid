@@ -7,7 +7,7 @@
 
 static const char* const k_send_sequence[] = {
     "adbhid_keyboard_key(node, 0x04, 1)   press Keyboard a/A; the library sets its bitmap bit",
-    "adbhid_node_submit(node, send_ms)  one accepted edge, one request 57",
+    "adbhid_node_submit(node, send_ms)  one accepted edge, one INPUT frame",
     "adbhid_keyboard_key(node, 0x04, 0)   release it; a held edge must reach one report",
     "adbhid_node_submit(node, send_ms)  submitting an opposite edge too early is BUSY", NULL};
 

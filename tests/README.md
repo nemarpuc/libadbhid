@@ -129,5 +129,6 @@ These lines stay uncovered on purpose; a test for them would test the test harne
 
 ## Known platform differences
 
-None recorded. The sim suite has not yet run on the Windows and macOS CI runners; a check that has to be switched off
-on one platform is to be listed here with the test name, the observed behaviour, and where it is switched off.
+None recorded. The sim suite runs on the Linux, macOS and Windows CI runners; `adbhid.agent` needs Linux. A check
+that has to be switched off on one platform is to be listed here with the test name, the observed behaviour, and
+where it is switched off.

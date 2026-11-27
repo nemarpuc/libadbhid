@@ -128,11 +128,11 @@ enum {
 
 typedef int32_t adbhid_event_mode;
 enum {
-    /* The caller drives the connections with adbhid_context_poll. No library thread and no lock
-     * on the send path; the caller serializes every call on the Context. */
+    /* The caller drives the connections with adbhid_context_poll. No library thread; the caller
+     * serializes every call on the Context. */
     ADBHID_EVENT_CALLER_POLL = 1,
-    /* One library thread reads from the connections. Replies are synchronized, at the cost of some
-     * lock contention that caller-poll mode does not have. */
+    /* One library thread reads from the connections. What it shares with the caller is under
+     * locks, which it can contend for; caller-poll mode has no second thread. */
     ADBHID_EVENT_INTERNAL_THREAD = 2
 };
 
@@ -948,8 +948,8 @@ static inline void adbhid_capability_manifest_init(adbhid_capability_manifest* m
  * The details of the calling thread's last result.
  * Ownership: Returns the calling thread's record, valid until that thread's next call.
  * Synchronization: The record belongs to the calling thread; do not pass it to another.
- * Returns: Never null. Results of report transfers completed on the event thread are not here;
- * they come back from a later call (see "Results" above), ADBHID_OK and ADBHID_ERR_* alike. */
+ * Returns: Never null. What the event thread reads (an error from the agent, a lost connection) is
+ * not recorded here; it comes back from a later call (see "Results" above). */
 ADBHID_API const adbhid_error_detail* ADBHID_CALL adbhid_last_error(void);
 
 /* adbhid_result_name
@@ -982,7 +982,7 @@ ADBHID_API adbhid_result ADBHID_CALL adbhid_context_create(const adbhid_context_
 /* adbhid_context_poll
  * Reads from the Devices' connections in ADBHID_EVENT_CALLER_POLL mode.
  * Blocking: Waits up to timeout_ms (zero only handles what is ready) for data from any Device,
- * handles every frame that has arrived (output events, errors, a closed connection) and returns.
+ * handles every frame that has arrived (events, errors, a closed connection) and returns.
  * Synchronization: Context domain; ADBHID_EVENT_CALLER_POLL only.
  * Returns: ADBHID_OK; ADBHID_ERR_PARAM for a null Context; ADBHID_ERR_UNSUPPORTED in
  * ADBHID_EVENT_INTERNAL_THREAD mode; an earlier failure the Context kept, such as one of a Device
@@ -1357,7 +1357,8 @@ ADBHID_API adbhid_result ADBHID_CALL adbhid_node_submit(adbhid_node* node,
  * included, or timeout_ms has passed. Each report's deadline is what is left of timeout_ms. In
  * ADBHID_EVENT_CALLER_POLL mode this call also reads from the connections.
  * Returns: ADBHID_OK; ADBHID_ERR_PARAM for an invalid Node; ADBHID_ERR_UNSET_FIELD for a zero
- * timeout; ADBHID_ERR_TIMEOUT when timeout_ms passed first; a transport error of a transfer. */
+ * timeout; ADBHID_ERR_BUSY when the Node's registration is staged; ADBHID_ERR_TIMEOUT when
+ * timeout_ms passed first; a transport error of a report. */
 ADBHID_API adbhid_result ADBHID_CALL adbhid_node_submit_blocking(adbhid_node* node,
                                                                  uint32_t timeout_ms);
 
@@ -1484,11 +1485,12 @@ ADBHID_API adbhid_result ADBHID_CALL adbhid_battery_update(adbhid_node* node, in
 /* adbhid_raw_submit
  * Sends one report of a Raw Spec's Node.
  * Ownership: Copies report.
- * Blocking: Queues the report and returns; send_timeout_ms is the deadline of its transfer.
+ * Blocking: Writes the report to the adb connection and returns. It does not wait for the device.
+ * send_timeout_ms is how long the write may wait for room in the connection.
  * Returns: ADBHID_OK; ADBHID_ERR_PARAM for a Node that is not Raw, a null report, a Report ID or
  * length the Spec does not accept, or nonzero padding bits; ADBHID_ERR_UNSET_FIELD for a zero
- * timeout; ADBHID_ERR_BUSY while the Node's report is in flight or the pool is full; a transport
- * error of this or an earlier transfer. */
+ * timeout; ADBHID_ERR_BUSY when the Node's registration is staged; ADBHID_ERR_TIMEOUT when the
+ * connection stayed full; a transport error of this or an earlier report. */
 ADBHID_API adbhid_result ADBHID_CALL adbhid_raw_submit(adbhid_node* node, const uint8_t* report,
                                                        size_t length, uint32_t send_timeout_ms);
 
