@@ -11,3 +11,7 @@ in the other.
 | libmimusb | not recorded | The file layout rule (one `spec_<x>.cpp` and `state_<x>.cpp` per profile, `src/api` split by object), the placement and timeouts shape of `node_open`, the document set | |
 
 `tools/bindings/generate.py` is shared with libaoahid and libmimusb; the copies differ only in the copyright line.
+
+`src/hid/` and `src/profiles/` are kept in step with libaoahid: `tools/shared_sources.diff` names a libaoahid commit
+and every difference from it (after renaming `aoahid` to `adbhid`), and `tools/check_shared_sources.py` fails CI when
+the sources and that record disagree.

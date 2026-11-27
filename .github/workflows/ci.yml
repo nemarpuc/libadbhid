@@ -304,6 +304,11 @@ jobs:
           python tests/release/test_release_tools.py
           PYTHONPATH=bindings/python python bindings/python/tests/test_contract.py
 
+      - name: Check the sources shared with libaoahid
+        run: |
+          git clone --filter=blob:none https://github.com/nemarpuc/libaoahid "$RUNNER_TEMP/libaoahid"
+          python tools/check_shared_sources.py --upstream "$RUNNER_TEMP/libaoahid"
+
       - name: Build API documentation for the exact source revision
         run: |
           sudo apt-get update

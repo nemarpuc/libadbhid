@@ -26,6 +26,11 @@ changes and submit patches through
   `tests/abi/layout_oracle.c` are generated from `include/adbhid.h` by
   `python3 tools/bindings/generate.py`. Regenerate them after any header change;
   CI runs `generate.py --check`.
+- **Code shared with libaoahid.** `src/hid/` and `src/profiles/` exist in both libraries.
+  `tools/shared_sources.diff` records every difference against one libaoahid commit; make a fix
+  in both, or record a new difference with
+  `python3 tools/check_shared_sources.py --upstream ../libaoahid --update` (add `--commit REV`
+  to move to a newer commit). CI fails when the sources and the record disagree.
 
 ## Code Style and Build
 

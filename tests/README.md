@@ -70,6 +70,7 @@ python3 tools/check_license_headers.py
 python3 tools/check_doc_references.py
 python3 tools/symbol-lint/symbol_lint.py --header include/adbhid.h
 python3 tools/docs/generate_api_reference.py --check
+python3 tools/check_shared_sources.py --upstream ../libaoahid   # a git checkout of libaoahid
 ```
 
 ## Coverage

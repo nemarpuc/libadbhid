@@ -1,0 +1,323 @@
+libaoahid cbe05dfa37b8e6cfa8cfaa82c948240baf274656
+--- libaoahid/src/hid/validator.cpp
++++ libadbhid/src/hid/validator.cpp
+@@
+ #include "hid/validator.hpp"
++
++#include "adbhid_frames.h"
+ 
+@@
+                     return issue(ADBHID_ERR_UNSUPPORTED, "spec.descriptor",
+-                                 "Generated AOA HID profiles cannot require Output reports.",
+-                                 item_offset);
++                                 "Generated profiles cannot require Output reports.", item_offset);
+                 }
+@@
+         return issue(ADBHID_ERR_OVERFLOW, "spec.descriptor",
+-                     "The descriptor exceeds the 16-bit AOA wire-length field.");
++                     "The descriptor exceeds the 16-bit CREATE descriptor length.");
+     }
+@@
+                                       const std::size_t report_count) noexcept {
+-    // A descriptor with no Input report takes an empty table; one that has Input reports must list
+-    // each of them (match_report_table).
++    // A descriptor with Output or Feature items only has no Input report to accept, so the table
++    // may be empty; one that has Input reports must list each of them (match_report_table).
+     if (report_count != 0U && reports == nullptr) {
+@@
+     std::array<ParsedReport, 256> parsed{};
++    std::array<ParsedReport, 256> parsed_output{};
++    std::array<ParsedReport, 256> parsed_feature{};
++    bool allow_output{};
++    bool allow_feature{};
++    bool saw_output{};
++    bool saw_feature{};
+     bool has_report_ids{};
+@@
+     ValidationIssue main_item(const RawItem& item) noexcept;
+-    ValidationIssue input_item(const RawItem& item) noexcept;
++    ValidationIssue data_item(const RawItem& item, std::uint8_t tag) noexcept;
+     ValidationIssue match_report_table(const adbhid_raw_report* reports, std::size_t report_count,
+                                        std::uint8_t* trailing_valid_masks) const noexcept;
++    // An Output or Feature report travels in one uhid event, so it is at most
++    // ADBHID_FRAME_MAX_DATA.
++    ValidationIssue check_report_lengths() const noexcept;
+ };
+@@
+ 
+-ValidationIssue RawParser::input_item(const RawItem& item) noexcept {
++ValidationIssue RawParser::data_item(const RawItem& item, const std::uint8_t tag) noexcept {
+     const std::size_t item_offset = item.offset;
+-    const char* const field = "raw.input";
++    const char* const field = tag == kMainInput    ? "raw.input"
++                              : tag == kMainOutput ? "raw.output"
++                                                   : "raw.feature";
+     if (has_report_ids && globals.report_id == 0U) {
+@@
+     }
+-    ParsedReport& report = parsed[globals.report_id];
++    ParsedReport& report = tag == kMainInput    ? parsed[globals.report_id]
++                           : tag == kMainOutput ? parsed_output[globals.report_id]
++                                                : parsed_feature[globals.report_id];
+     const std::size_t size_value = static_cast<std::size_t>(globals.report_size);
+@@
+     observe_usages(&requirements, locals.usage_count);
+-    if (tag == kMainInput) {
++    if (tag == kMainInput || tag == kMainOutput || tag == kMainFeature) {
+         if (!has_report_ids) {
+@@
+         }
+-        if (const ValidationIssue found = input_item(item); found.result != ADBHID_OK) {
++        if (tag == kMainOutput && !allow_output) {
++            return issue(ADBHID_ERR_UNSUPPORTED, "raw.descriptor",
++                         "The descriptor has an Output item; set requires_output to accept it.",
++                         item_offset);
++        }
++        if (tag == kMainFeature && !allow_feature) {
++            return issue(ADBHID_ERR_UNSUPPORTED, "raw.descriptor",
++                         "The descriptor has a Feature item; set requires_feature_response to "
++                         "accept it.",
++                         item_offset);
++        }
++        saw_output = saw_output || tag == kMainOutput;
++        saw_feature = saw_feature || tag == kMainFeature;
++        if (const ValidationIssue found = data_item(item, tag); found.result != ADBHID_OK) {
+             return found;
+         }
+-    } else if (tag == kMainOutput || tag == kMainFeature) {
+-        return issue(ADBHID_ERR_UNSUPPORTED, "raw.descriptor",
+-                     "The validated raw profile is Input-only and rejects Output and "
+-                     "Feature Main items.",
+-                     item_offset);
+     }
+@@
+     locals = Locals{};
++    return {};
++}
++
++ValidationIssue RawParser::check_report_lengths() const noexcept {
++    for (std::size_t id = 0U; id < parsed_output.size(); ++id) {
++        const struct {
++            const ParsedReport& report;
++            const char* field;
++            const char* reason;
++        } kinds[] = {
++            {parsed_output[id], "raw.output",
++             "An Output report is longer than one uhid event can carry."},
++            {parsed_feature[id], "raw.feature",
++             "A Feature report is longer than one uhid event can carry."},
++        };
++        for (const auto& kind : kinds) {
++            if (!kind.report.seen) {
++                continue;
++            }
++            const std::size_t bytes = (kind.report.bits + 7U) / 8U + (has_report_ids ? 1U : 0U);
++            if (bytes > ADBHID_FRAME_MAX_DATA) {
++                return issue(ADBHID_ERR_OVERFLOW, kind.field, kind.reason);
++            }
++        }
++    }
+     return {};
+@@
+                              std::uint8_t* trailing_valid_masks,
+-                             DescriptorRequirements* requirements) {
++                             DescriptorRequirements* requirements, const bool allow_output,
++                             const bool allow_feature) {
+     if (requirements != nullptr) {
+@@
+         return issue(ADBHID_ERR_OVERFLOW, "raw.descriptor",
+-                     "The descriptor exceeds the 16-bit AOA wire-length field.");
++                     "The descriptor exceeds the 16-bit CREATE descriptor length.");
+     }
+@@
+     RawParser parser;
++    parser.allow_output = allow_output;
++    parser.allow_feature = allow_feature;
+     std::size_t offset = 0U;
+@@
+ 
++    if (allow_output && !parser.saw_output) {
++        return issue(ADBHID_ERR_PARAM, "raw.descriptor",
++                     "requires_output is set, but the descriptor has no Output item.");
++    }
++    if (allow_feature && !parser.saw_feature) {
++        return issue(ADBHID_ERR_PARAM, "raw.descriptor",
++                     "requires_feature_response is set, but the descriptor has no Feature item.");
++    }
++    if (const ValidationIssue found = parser.check_report_lengths(); found.result != ADBHID_OK) {
++        return found;
++    }
+     if (const ValidationIssue found =
+--- libaoahid/src/hid/validator.hpp
++++ libadbhid/src/hid/validator.hpp
+@@
+ 
++// allow_output and allow_feature admit Output and Feature Main items. They are parsed with the same
++// rules as Input items (and count toward the same Linux parser limits), but only Input reports are
++// described by the accepted-report table. An allowed kind the descriptor does not use is refused.
+ ValidationIssue validate_raw(const std::uint8_t* descriptor, std::size_t descriptor_length,
+@@
+                              std::uint8_t* trailing_valid_masks = nullptr,
+-                             DescriptorRequirements* requirements = nullptr);
++                             DescriptorRequirements* requirements = nullptr,
++                             bool allow_output = false, bool allow_feature = false);
+ 
+--- libaoahid/src/profiles/hid_layer.cpp
++++ libadbhid/src/profiles/hid_layer.cpp
+@@
+  * the same, as libmimusb's compose_hid_groups for Nodes that share an interface, plus the ones
+- * that come from AOA registering one HID device per registration: one battery, and clean globals.
++ * that come from uhid creating one HID device per registration: one battery, and clean globals.
+  */
+--- libaoahid/src/profiles/hid_layer.hpp
++++ libadbhid/src/profiles/hid_layer.hpp
+@@
+ /*
+- * The HID layer of a registration: the descriptor of the Nodes that share one AOA HID ID, joined,
++ * The HID layer of a registration: the descriptor of the Nodes that share one uhid device, joined,
+  * and the rules they must follow to be joined. Pure code: no I/O and no Device state.
+--- libaoahid/src/profiles/spec.cpp
++++ libadbhid/src/profiles/spec.cpp
+@@
+     manifest->input_supported = 1U;
+-    manifest->output_supported = 0U;
+-    manifest->feature_transport_supported = 0U;
++    manifest->output_supported = 1U;
++    manifest->feature_transport_supported = 1U;
+     manifest->android_status = spec->android_status;
+--- libaoahid/src/profiles/spec_raw.cpp
++++ libadbhid/src/profiles/spec_raw.cpp
+@@
+     *out_spec = nullptr;
+-    if (options->reserved != 0U || options->acknowledges_no_android_support != 1U ||
+-        options->requires_output != 0U || options->requires_feature_response != 0U) {
++    if (options->reserved != 0U || !adb::detail::valid_boolean(options->requires_output) ||
++        !adb::detail::valid_boolean(options->requires_feature_response)) {
++        set_error(ADBHID_ERR_PARAM, "raw.options",
++                  "The reserved field must be zero and every flag exactly zero or one.");
++        return ADBHID_ERR_PARAM;
++    }
++    if (options->acknowledges_no_android_support != 1U) {
+         set_error(ADBHID_ERR_UNSUPPORTED, "raw.acknowledgements",
+-                  "Raw input requires explicit no-support acknowledgement and no Output or "
+-                  "Feature-response dependency.");
++                  "Raw input requires explicit no-support acknowledgement.");
+         return ADBHID_ERR_UNSUPPORTED;
+@@
+     adb::hid::DescriptorRequirements requirements{};
+-    const adb::hid::ValidationIssue validation =
+-        adb::hid::validate_raw(options->descriptor, options->descriptor_length, options->reports,
+-                               options->report_count, trailing_valid_masks.data(), &requirements);
++    const adb::hid::ValidationIssue validation = adb::hid::validate_raw(
++        options->descriptor, options->descriptor_length, options->reports, options->report_count,
++        trailing_valid_masks.data(), &requirements, options->requires_output == 1U,
++        options->requires_feature_response == 1U);
+     if (validation.result != ADBHID_OK) {
+--- libaoahid/src/profiles/spec_support.hpp
++++ libadbhid/src/profiles/spec_support.hpp
+@@
+         set_error(ADBHID_ERR_OVERFLOW, "spec.descriptor",
+-                  "Descriptor generation failed or exceeded the AOA wire-length field.");
++                  "Descriptor generation failed or exceeded the 16-bit CREATE descriptor length.");
+         return ADBHID_ERR_OVERFLOW;
+--- libaoahid/src/profiles/state.cpp
++++ libadbhid/src/profiles/state.cpp
+@@
+     }
+-    // libusb_submit_transfer() returns a negative error when it did not accept
+-    // the transfer. In that case no completion will follow, and the synthetic
+-    // completion used to recover the pool must not consume caller state.
+-    const bool accepted_by_libusb = native_status >= 0;
+-    // A STALL is the target refusing request 57 (f_accessory stalls when the
+-    // HID ID is not registered yet), so nothing was applied. Like a submit
+-    // rejection it keeps the state pending for the caller to send again; the
+-    // submit call that reports the STALL sends nothing itself. Timeouts and
+-    // cancellations stay consumed because delivery is unknown.
+-    const bool may_have_applied = accepted_by_libusb && result != ADBHID_ERR_STALL;
++    // A negative native status means the transport refused the report before
++    // writing a byte (Device::submit), so nothing reached the phone and the
++    // state must stay pending.
++    const bool accepted_by_transport = native_status >= 0;
++    // A STALL is the agent or the phone refusing the report, so nothing was
++    // applied. Like a refusal it keeps the state pending for the caller to send
++    // again. A timeout or a lost connection stays consumed because delivery
++    // is unknown.
++    const bool may_have_applied = accepted_by_transport && result != ADBHID_ERR_STALL;
+     // The battery report never touches input state. Like input, a refused
+-    // transfer stays pending and an uncertain one is not sent again.
++    // report stays pending and an uncertain one is not sent again.
+     const bool battery_report = node->submitted_battery;
+@@
+     } else if (auto* mouse = state<MouseState>(node); mouse != nullptr) {
+-        // A timed-out/cancelled control transfer may have reached the device.
++        // A report that timed out partly written may have reached the phone.
+         // Consuming the submitted relative component prevents an unsafe retry
+@@
+     } else {
+-        // libusb cannot establish whether a timed-out or cancelled control
+-        // transfer reached the device. Retaining desired state is useful for
++        // A timed-out or half-written packet may or may not have reached the
++        // phone. Retaining desired state is useful for
+         // the next explicit mutation, but an automatic retry could duplicate
+@@
+     if (!battery_report && may_have_applied && (result != ADBHID_OK || lifecycle_report_complete)) {
+-        // An accepted terminal transfer may have reached the target even when
+-        // completion is uncertain. Consume its edge baseline so a later
++        // An accepted report may have reached the target even when its result
++        // is uncertain. Consume its edge baseline so a later
+         // opposite transition can release any state the target may hold.
+@@
+         } else {
+-            // A terminal callback cannot establish whether the target applied
+-            // an OUT transfer. Preserve any possible held state so close emits
++            // A failed write does not tell whether the target applied the
++            // report. Preserve any possible held state so close emits
+             // a conservative neutral report if the link still exists.
+@@
+     node->submitted_non_neutral = false;
+-    // A callback may run on the Context's internal event thread. Publish every
+-    // diagnostic component with the completion result so the application
+-    // caller can reconstruct its own thread-local error record later.
++    // Publish every diagnostic component with the completion result, so the next call on the Node
++    // can reconstruct its error record.
+     node->completion_native_status.store(native_status, std::memory_order_relaxed);
+@@
+     node->completion_result.store(result, std::memory_order_release);
+-    // The transport freed this report's pool slot before calling back.
+-    if (adbhid_device* device = node->device; device != nullptr) {
+-        device->slot_generation.fetch_add(1U);
+-        if (device->slot_waiters.load() != 0U) {
+-            // A waiter checks the generation under this mutex; taking it here
+-            // means the notify cannot land between its check and its wait.
+-            const std::lock_guard<std::mutex> lock(device->slot_mutex);
+-            device->slot_cv.notify_all();
+-        }
+-    }
+-    // Internal-thread mode publishes while holding the same mutex every
+-    // Node-destruction path uses as a callback-exit barrier. Caller-poll mode
+-    // stores a null active mutex: its callback runs synchronously inside the
+-    // caller's synchronization domain and acquires no lock. A closer may
+-    // observe transfer_inflight=false immediately in internal-thread mode, but
+-    // it cannot destroy the Node until this guard has released. Do not access
+-    // node after this block.
+-    {
+-        const ModeMutexGuard guard(node->active_completion_mutex);
+-        node->transfer_inflight.store(false, std::memory_order_release);
+-        if (node->completion_waiters.load(std::memory_order_acquire) != 0U) {
+-            node->completion_cv.notify_all();
+-        }
+-    }
++    node->transfer_inflight.store(false, std::memory_order_release);
+ }
+--- libaoahid/src/profiles/state_support.hpp
++++ libadbhid/src/profiles/state_support.hpp
+@@
+     const std::uint16_t failed_report_id =
+-        error.aoa_request == 57 && error.hid_id == node->hid_id
++        error.request == 57 && error.hid_id == node->hid_id
+             ? error.report_id
+@@
+     set_error(ADBHID_ERR_NO_DEVICE, field, "The device is gone; its node state is frozen.",
+-              error.native_status, error.aoa_request, node->hid_id, failed_report_id, error.offset,
++              error.native_status, error.request, node->hid_id, failed_report_id, error.offset,
+               error.length);
