@@ -6,6 +6,15 @@ is dated and states whether the release was verified on hardware.
 
 ## [Unreleased]
 
+### Fixed
+
+- A Device whose connection closed is no longer polled. Its socket stayed readable, so the event thread spun on one
+  CPU core until the Device was closed, and `adbhid_context_poll` returned at once.
+- The agent no longer sleeps without a limit when an `ASK` request's time passes between two of its steps; the
+  `when_late` reply was then delayed until other input arrived.
+- `adbhid_device_open` fails when the Device cannot be added to the Context, instead of opening a Device whose events
+  are never read.
+
 ## [0.1.1] - 2026-11-23
 
 Partially hardware-verified: the v2 agent, a mouse Node and the latency run were checked on one Samsung tablet

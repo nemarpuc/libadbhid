@@ -132,7 +132,8 @@ class Runtime final {
   private:
     Runtime() noexcept = default;
     friend class Device;
-    void add(Device* device) noexcept;
+    /* False when the Device cannot be listed; it would never be polled. */
+    bool add(Device* device) noexcept;
     void remove(Device* device) noexcept;
 
     std::string host_;

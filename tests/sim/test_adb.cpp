@@ -508,6 +508,15 @@ void test_phone_disappears() {
         return last == ADBHID_ERR_NO_DEVICE;
     }));
     ADBHID_CHECK(adbhid_device_latched_error(s.device) == ADBHID_ERR_NO_DEVICE);
+    // The closed connection stays readable; poll must wait its time out instead of returning at
+    // once.
+    int polls = 0;
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+    while (std::chrono::steady_clock::now() < until) {
+        static_cast<void>(adbhid_context_poll(s.context, 50U));
+        ++polls;
+    }
+    ADBHID_CHECK(polls < 20);
     // Closing what is gone still works.
     ADBHID_CHECK(s.close() == ADBHID_OK);
     adbhid_spec_release(spec);

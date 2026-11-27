@@ -164,9 +164,6 @@ adbhid_result run_shell(const Runtime* runtime, const std::string& serial,
     }
     const auto deadline = after(timeout_ms);
     opened = request_ok(&socket, "shell,v2:" + command, deadline);
-    if (opened == ADBHID_ERR_UNSUPPORTED) {
-        return opened;
-    }
     if (opened != ADBHID_OK) {
         return opened;
     }
@@ -284,7 +281,8 @@ adbhid_result ensure_agent(const Runtime* runtime, const std::string& serial,
     return ADBHID_OK;
 }
 
-std::string first_abi_with_agent(const std::string& abilist, const AgentImage** image) {
+/* The embedded agent of the first ABI in the device's list that has one, or null. */
+void find_agent_for(const std::string& abilist, const AgentImage** image) {
     std::size_t count = 0U;
     const AgentImage* images = agent_images(&count);
     std::size_t at = 0U;
@@ -300,13 +298,12 @@ std::string first_abi_with_agent(const std::string& abilist, const AgentImage** 
         for (std::size_t i = 0U; i < count; ++i) {
             if (abi == images[i].abi) {
                 *image = &images[i];
-                return abi;
+                return;
             }
         }
         at = end + 1U;
     }
     *image = nullptr;
-    return {};
 }
 
 } // namespace
@@ -361,17 +358,17 @@ void Runtime::interrupt_event_handler() noexcept {
     static_cast<void>(wake_writer_.send_all(&byte, 1U, after(100U), &sent));
 }
 
-void Runtime::add(Device* device) noexcept {
+bool Runtime::add(Device* device) noexcept {
     {
         const std::lock_guard<std::mutex> lock(devices_mutex_);
         try {
             devices_.push_back(device);
         } catch (...) {
-            // The caller reserved nothing; a Device that cannot be listed is never polled, which
-            // only matters for output events. Open reports this by checking registered().
+            return false;
         }
     }
     interrupt_event_handler();
+    return true;
 }
 
 void Runtime::remove(Device* device) noexcept {
@@ -388,11 +385,15 @@ adbhid_result Runtime::poll(const std::uint32_t timeout_ms) noexcept {
     std::vector<Device*> snapshot;
     try {
         const std::lock_guard<std::mutex> lock(devices_mutex_);
-        snapshot = devices_;
-        handles.reserve(snapshot.size() + 1U);
+        snapshot.reserve(devices_.size());
+        handles.reserve(devices_.size() + 1U);
         handles.push_back(wake_reader_.native());
-        for (Device* device : snapshot) {
-            handles.push_back(device->socket_.native());
+        for (Device* device : devices_) {
+            // A closed connection stays readable for ever: waiting on a lost Device would spin.
+            if (device->present()) {
+                snapshot.push_back(device);
+                handles.push_back(device->socket_.native());
+            }
         }
     } catch (...) {
         record_error(ADBHID_ERR_INTERNAL);
@@ -495,7 +496,7 @@ adbhid_result Device::open(Runtime* runtime, const Candidate& candidate, const D
         return result;
     }
     const AgentImage* image = nullptr;
-    const std::string abi = first_abi_with_agent(abilist, &image);
+    find_agent_for(abilist, &image);
     if (image == nullptr) {
         record_error(ADBHID_ERR_UNSUPPORTED);
         return ADBHID_ERR_UNSUPPORTED;
@@ -530,7 +531,7 @@ adbhid_result Device::open(Runtime* runtime, const Candidate& candidate, const D
     const auto deadline = after(config.connect_timeout_ms);
     result = request_ok(&device->socket_, "shell,v2:" + path, deadline);
     if (result != ADBHID_OK) {
-        return result == ADBHID_ERR_UNSUPPORTED ? ADBHID_ERR_UNSUPPORTED : result;
+        return result;
     }
     for (;;) {
         {
@@ -557,8 +558,10 @@ adbhid_result Device::open(Runtime* runtime, const Candidate& candidate, const D
         record_error(ADBHID_ERR_NO_UHID, static_cast<std::int32_t>(device->hello_uhid_errno_));
         return ADBHID_ERR_NO_UHID;
     }
-    static_cast<void>(abi);
-    device->runtime_->add(device.get());
+    if (!device->runtime_->add(device.get())) {
+        record_error(ADBHID_ERR_INTERNAL);
+        return ADBHID_ERR_INTERNAL;
+    }
     *out = device.release();
     return ADBHID_OK;
 }

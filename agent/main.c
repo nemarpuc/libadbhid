@@ -493,19 +493,25 @@ static void expire_held(struct node* node, int64_t now) {
 
 /* Milliseconds until the first held request is late, or -1 when none is held. */
 static int next_deadline_ms(int64_t now) {
-    int64_t soonest = -1;
+    bool any = false;
+    int64_t soonest = 0;
     for (size_t n = 0U; n < ADBHID_AGENT_MAX_NODES; ++n) {
         if (g_nodes[n].fd < 0) {
             continue;
         }
         for (uint8_t i = 0U; i < ADBHID_AGENT_MAX_HELD; ++i) {
             const struct held* slot = &g_nodes[n].held[i];
-            if (slot->used && (soonest < 0 || slot->deadline_ms - now < soonest)) {
-                soonest = slot->deadline_ms - now;
+            if (slot->used && (!any || slot->deadline_ms < soonest)) {
+                any = true;
+                soonest = slot->deadline_ms;
             }
         }
     }
-    return soonest < 0 ? -1 : (int)(soonest < 0 ? 0 : soonest);
+    if (!any) {
+        return -1;
+    }
+    /* A deadline that has passed since the last expire_held() must not read as "none held". */
+    return soonest <= now ? 0 : (int)(soonest - now);
 }
 
 /* Events of one uhid device: answered or forwarded. */
