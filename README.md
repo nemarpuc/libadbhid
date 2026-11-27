@@ -21,6 +21,9 @@ library builds a valid HID descriptor, creates the device on the phone, and keep
 the report state machines (multi-touch contacts, key rollover, pointer deltas)
 correct. A required value left zero is refused, never guessed.
 
+Related: [`libmimusb`](https://github.com/nemarpuc/libmimusb) presents USB
+devices to any computer, not only Android, through a microcontroller board.
+
 ## What it is not
 
 - **Not without adb.** It needs the adb server running on the PC and USB debugging on, with this computer's key accepted. For input over a bare USB cable with no debugging, use libaoahid.
