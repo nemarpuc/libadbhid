@@ -94,8 +94,11 @@ adbhid_result ADBHID_CALL adbhid_node_open(adbhid_device* device, adbhid_spec* s
     const adbhid_result deferred = preflight_context(device->context);
     if (deferred != ADBHID_OK)
         return deferred;
-    if (placement == nullptr ||
-        !adb::detail::valid_struct(placement, placement->struct_size,
+    if (!device->transport->present()) {
+        set_error(ADBHID_ERR_NO_DEVICE, "node.open", "The device is gone.");
+        return ADBHID_ERR_NO_DEVICE;
+    }
+    if (!adb::detail::valid_struct(placement, placement == nullptr ? 0U : placement->struct_size,
                                    static_cast<std::uint32_t>(sizeof(*placement)),
                                    "node_placement")) {
         return ADBHID_ERR_PARAM;
@@ -386,14 +389,8 @@ adbhid_result ADBHID_CALL adbhid_node_set_rule_data(adbhid_node* node, const std
     const adbhid_result deferred = preflight_context(node->device->context);
     if (deferred != ADBHID_OK)
         return deferred;
-    if (node->hid_id == 0U || node->registration == nullptr) {
-        set_error(
-            ADBHID_ERR_BUSY, "node.registration",
-            "The Node's registration is not on the phone: it is staged in a batch or its last "
-            "step failed. adbhid_device_batch_end or adbhid_device_commit applies it.");
-        adb::detail::set_error_node(node->node_id);
-        return ADBHID_ERR_BUSY;
-    }
+    if (node->hid_id == 0U || node->registration == nullptr)
+        return adb::detail::unregistered_node_error(node);
     // The agent holds the rules of every Node of the registration in one table, in open order.
     std::size_t table_index = rule_index;
     for (const adbhid_node* member : node->registration->members) {

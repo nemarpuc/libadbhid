@@ -17,13 +17,13 @@ Every unit, sim and agent test is a ctest test, built when `ADBHID_BUILD_TESTS=O
 | Directory | Why it exists |
 |---|---|
 | `unit/` | The `adbhid_tests` runner (`test_main.cpp`) and the unit suites: HID item encoding (`test_item_writer.cpp`), the raw-descriptor validator (`test_raw_validator.cpp`), the joining rules (`test_hid_layer.cpp`), one file per profile (`test_profiles_<profile>.cpp`, sharing `profile_support.hpp`) and every Spec option field (`test_spec_options.cpp`). |
-| `sim/` | `test_adb.cpp`, the sim suite linked into the same `adbhid_tests` runner; `sim_support.hpp` opens one fake phone through the public ABI. |
+| `sim/` | The sim suites linked into the same `adbhid_tests` runner: the adb conversation and frames (`test_adb.cpp`), every entry point's refusals and the log sink (`test_api_arguments.cpp`), what the input calls refuse (`test_report_state.cpp`), the neutral report of every profile (`test_neutral_close.cpp`) and teardown, batches, a lost phone, battery, touch frames and raw reports (`test_lifecycle.cpp`). `test_allocation_failure.cpp` is an executable of its own: it fails the library's allocations one at a time. `sim_support.hpp` opens one fake phone through the public ABI. |
 | `fake_adbd/` | The fake adb server. `fake_adbd.cpp` runs in the test process on a thread and also plays the agent (it decodes frames and can send `OUTPUT` and `ERROR` frames or hang up); `fake_adbd.py` is the same as a standalone process for the bindings' tests (prints `PORT <n>`, then one event line for each frame it receives); `placeholder_agent.bin` stands in for the agent image the build embeds. It contains no HID policy. |
 | `agent/` | `test_agent.py`: runs `adbhid_agent_host`, the real `agent/main.c` built for the host, against a Python stand-in for `/dev/uhid`. |
 | `golden/` | The public byte contract: the exact descriptor bytes each representative Spec must generate. A change here is a change to what phones receive. |
 | `abi/` | The C ABI as compiled: `layout_oracle.c` prints the size, alignment and offsets the C compiler sees and `check_abi_golden.py` compares them with the recorded schema; `test_c_abi.c` and `test_cpp_wrapper.cpp` call the ABI from C11 and through the C++ facade. |
 | `hidtools/` | `export_descriptors.cpp` writes the golden descriptors to files, so `adbhid.golden-descriptors` can compare them and the CI job "hid-tools descriptor parse" can feed them to the pinned upstream hid-tools parser. |
-| `fuzz/` | One libFuzzer target over the pure paths: descriptor construction, report serialization and raw-descriptor validation (`ADBHID_BUILD_FUZZ=ON`, Clang). It asserts memory safety only; CI runs a bounded smoke run under ASan and UBSan. |
+| `fuzz/` | Two libFuzzer targets (`ADBHID_BUILD_FUZZ=ON`, Clang): `fuzz_descriptor.cpp` over descriptor construction, report serialization and raw-descriptor validation; `fuzz_wire.cpp` over what is read from the adb server and the agent (device list, shell packets, agent frames, STAT). They assert memory safety and parser bounds; CI runs a bounded smoke run of each under ASan and UBSan. |
 | `cmake/` | Tests of the installed package: the multiarch layout and the components, and the serialization-check abort. |
 | `release/` | `test_release_tools.py`: the release metadata inspectors in `tools/release/` fail closed on bad input. |
 
@@ -32,7 +32,8 @@ Every unit, sim and agent test is a ctest test, built when `ADBHID_BUILD_TESTS=O
 | ctest | What runs |
 |---|---|
 | `adbhid.unit` | `adbhid_tests item_writer profiles spec_options raw_descriptor hid_layer` |
-| `adbhid.sim` | `adbhid_tests sim_adb` |
+| `adbhid.sim` | `adbhid_tests sim_adb report_state neutral_close api_arguments lifecycle` |
+| `adbhid.sim-allocation-failure` | `adbhid_sim_allocation_failure` |
 | `adbhid.agent` | `agent/test_agent.py` (Linux) |
 | `adbhid.c-abi`, `adbhid.cpp-wrapper`, `adbhid.abi-layout-oracle` | `abi/` |
 | `adbhid.golden-descriptors`, `adbhid.support-table` | `golden/`; the README support table is generated from the same manifests. |
@@ -86,7 +87,7 @@ gcovr --root . --object-directory build/coverage --filter 'src/' \
   --html-details build/coverage/coverage/index.html --print-summary
 ```
 
-The CI job "Coverage" runs the same and fails below 75% of lines or 55% of
+The CI job "Coverage" runs the same and fails below 84% of lines or 72% of
 branches of `src/`; the table is in the job summary and the HTML report is
 the `coverage` artifact. Coverage counts the unit and sim layers only; the agent is C code outside `src/` and is not counted.
 
@@ -96,7 +97,7 @@ These lines stay uncovered on purpose; a test for them would test the test harne
 
 - **`catch (...)` at the ABI boundary** (`ADBHID_C_RESULT_CATCH` and the catch blocks in `src/api/error_detail.cpp`
   and `c_api_context.cpp`). They turn an exception into `ADBHID_ERR_INTERNAL` so none crosses the C ABI; most guard
-  calls that cannot throw today. The allocation-failure suite libaoahid has for reaching the rest is not ported yet.
+  calls that cannot throw today. The allocation-failure test reaches the ones a failed allocation can.
 - **Null results of `new (std::nothrow)`** in the transport.
 - **Defensive `ADBHID_ERR_INTERNAL` checks on generated data**: the generated-descriptor checks in
   `src/hid/validator.cpp` (`validate_generated`) and the builder's `good_ = false` paths in `descriptor_builder.cpp`.
@@ -130,6 +131,9 @@ These lines stay uncovered on purpose; a test for them would test the test harne
 
 ## Known platform differences
 
-None recorded. The sim suite runs on the Linux, macOS and Windows CI runners; `adbhid.agent` needs Linux. A check
-that has to be switched off on one platform is to be listed here with the test name, the observed behaviour, and
-where it is switched off.
+The sim suites run on the Linux, macOS and Windows CI runners; `adbhid.agent` needs Linux. A check that has to be
+switched off on one platform is listed here with the test name, the observed behaviour, and where it is switched off.
+
+| Where | What | Switched off |
+|---|---|---|
+| MSVC, and macOS with `ADBHID_SANITIZE=ON` | `adbhid.sim-allocation-failure` has not been run there; libaoahid's counterpart fails on both for untraced causes. | The test is built but not registered (`CMakeLists.txt`). |

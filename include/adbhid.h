@@ -1119,7 +1119,8 @@ ADBHID_API adbhid_result ADBHID_CALL adbhid_device_commit(adbhid_device* device,
 
 /* adbhid_device_latched_error
  * Reads the error a report or an event left on the Device.
- * Ownership: Clears the error it returns, except ADBHID_ERR_NO_DEVICE, which stays.
+ * Ownership: Clears the error it returns, except ADBHID_ERR_NO_DEVICE, which stays. A Device
+ * lost to another error (e.g. ADBHID_ERR_PROTOCOL) returns that one first, then NO_DEVICE.
  * Synchronization: Context domain. The event thread may record an error at the same time.
  * Returns: ADBHID_OK when no error is waiting; ADBHID_ERR_PARAM for an invalid Device; otherwise
  * the error a write, an agent report or the connection left on the Device or its Context. */
@@ -1244,8 +1245,8 @@ ADBHID_API adbhid_result ADBHID_CALL adbhid_spec_manifest(const adbhid_spec* spe
  * limit, or no device or Node number is left; ADBHID_ERR_TIMEOUT when the agent did not answer or
  * a report of another Node of the registration was still being written at the drain deadline;
  * ADBHID_ERR_STALL when the agent refused (transport_status is its errno; EINVAL is a descriptor
- * the kernel rejected). On any error there is no Node, and the registration is put back as it
- * was. */
+ * the kernel rejected); ADBHID_ERR_NO_DEVICE once the device is gone. On any error there is no
+ * Node, and the registration is put back as it was. */
 ADBHID_API adbhid_result ADBHID_CALL adbhid_node_open(adbhid_device* device, adbhid_spec* spec,
                                                       const adbhid_node_placement* placement,
                                                       const adbhid_commit_timeouts* timeouts,

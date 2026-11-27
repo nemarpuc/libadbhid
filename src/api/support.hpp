@@ -140,6 +140,10 @@ std::uint16_t report_id(const adbhid_node* node) noexcept;
 
 const char* completion_reason(adbhid_result result) noexcept;
 
+// Records and returns why a Node with no HID device on the phone cannot send: it is staged or its
+// last step failed (BUSY), or the device is gone (NO_DEVICE).
+adbhid_result unregistered_node_error(const adbhid_node* node) noexcept;
+
 adbhid_result consume_completion(adbhid_node* node, const char* field) noexcept;
 
 adbhid_result initialize_node_state(adbhid_node* node);

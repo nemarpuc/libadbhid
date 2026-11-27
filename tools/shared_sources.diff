@@ -1,4 +1,4 @@
-libaoahid cbe05dfa37b8e6cfa8cfaa82c948240baf274656
+libaoahid c34b5faa66bdf5acb5f139a31b7efafd717bd368
 --- libaoahid/src/hid/validator.cpp
 +++ libadbhid/src/hid/validator.cpp
 @@

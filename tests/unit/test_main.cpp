@@ -16,9 +16,11 @@ struct Suite {
 };
 
 constexpr Suite kSuites[] = {
-    {"item_writer", test_item_writer},   {"profiles", test_profiles},
-    {"spec_options", test_spec_options}, {"raw_descriptor", test_raw_descriptor},
-    {"hid_layer", test_hid_layer},       {"sim_adb", test_sim_adb}};
+    {"item_writer", test_item_writer},     {"profiles", test_profiles},
+    {"spec_options", test_spec_options},   {"raw_descriptor", test_raw_descriptor},
+    {"hid_layer", test_hid_layer},         {"sim_adb", test_sim_adb},
+    {"report_state", test_report_state},   {"neutral_close", test_neutral_close},
+    {"api_arguments", test_api_arguments}, {"lifecycle", test_lifecycle}};
 } // namespace
 
 // With no arguments every suite runs; otherwise only the named ones.

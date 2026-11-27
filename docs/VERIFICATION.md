@@ -39,22 +39,22 @@ The `hw` layer has no per-feature column: what ran on a phone is recorded only i
 | --- | --- | --- |
 | HID 1.11 short-item encoding (`ItemWriter`) | `test_item_writer.cpp` (`item_writer`), `fuzz_descriptor.cpp` | Through all profile tests |
 | Generated descriptor structure & golden bytes | `test_profiles.cpp`, `tests/golden/*.hex` (`adbhid.golden-descriptors`), `hid-tools` CI gate | `test_adb.cpp` |
-| Profile option validation | `test_spec_options.cpp` (`spec_options`), `symbol_lint.py` zeroed-struct gate | `test_adb.cpp` |
-| Keyboard, Mouse, Touchscreen, Touchpad, Pen, Digitizer, Gamepad, Toggle profiles | `test_profiles_*.cpp` (`profiles`) and their `.hex` goldens | `test_adb.cpp` (report frames and neutral reports on close) |
-| Battery report | `test_profiles_battery.cpp`, `keyboard-battery.hex` | `test_adb.cpp` |
-| Validated raw descriptor | `test_raw_validator.cpp` (`raw_descriptor`), `test_profiles_raw.cpp`, `raw-validated.hex`, `fuzz_descriptor.cpp` | `test_adb.cpp` |
+| Profile option validation | `test_spec_options.cpp` (`spec_options`), `symbol_lint.py` zeroed-struct gate | `test_adb.cpp`, `test_api_arguments.cpp`, `test_report_state.cpp` |
+| Keyboard, Mouse, Touchscreen, Touchpad, Pen, Digitizer, Gamepad, Toggle profiles | `test_profiles_*.cpp` (`profiles`) and their `.hex` goldens | `test_adb.cpp` (report frames), `test_neutral_close.cpp`, `test_report_state.cpp` |
+| Battery report | `test_profiles_battery.cpp`, `keyboard-battery.hex` | `test_lifecycle.cpp` |
+| Validated raw descriptor | `test_raw_validator.cpp` (`raw_descriptor`), `test_profiles_raw.cpp`, `raw-validated.hex`, `fuzz_descriptor.cpp` | `test_adb.cpp`, `test_lifecycle.cpp` |
 | Discovery (`host:devices-l`) and states (`unauthorized`, `offline`) | — | `test_adb.cpp` |
 | Device open: transport selection, abilist, agent push (`sync:`), `HELLO` checks | — | `test_adb.cpp`; the agent's side in `adbhid.agent` |
-| Registration: `RULE`, `CREATE`, `DESTROY`, replacement and rollback | `test_hid_layer.cpp` (`hid_layer`) | `test_adb.cpp` |
-| Report submission, refusal and half-written packets | — | `test_adb.cpp` |
+| Registration: `RULE`, `CREATE`, `DESTROY`, replacement and rollback | `test_hid_layer.cpp` (`hid_layer`) | `test_adb.cpp`, `test_lifecycle.cpp` |
+| Report submission, refusal and half-written packets | — | `test_adb.cpp`, `test_lifecycle.cpp` |
 | Output events and `GET_REPORT` | — | `test_adb.cpp`, `adbhid.agent` |
-| Event modes, teardown and the graveyard | — | `test_adb.cpp` |
+| Event modes, teardown and the graveyard | — | `test_adb.cpp`, `test_lifecycle.cpp`, `test_allocation_failure.cpp` |
+| Frames and replies from the adb server and the agent | `fuzz_wire.cpp` | `test_adb.cpp` |
 | Public C ABI, C++ header & bindings (Python, C#, Rust) | `test_c_abi.c` (`adbhid.c-abi`), `test_cpp_wrapper.cpp` (`adbhid.cpp-wrapper`), `check_abi_golden.py` (`adbhid.abi-layout-oracle`), `symbol_lint.py`, `bindings/*/tests` (against `tests/fake_adbd/fake_adbd.py`) | `bindings/rust/adbhid-sys/examples/enumerate.rs` |
 | CMake package, `pkg-config` & release archives | `tests/cmake/*`, `tests/release/test_release_tools.py` | `tools/release/consumer` |
 
-Not covered yet: a fuzz target for the frame decoders and the smart-socket and shell parsers, the
-serialization-check and allocation-failure suites libaoahid has, and a test lane that runs the
-library against a real phone in CI.
+Not covered yet: a fuzz target for the agent's own frame parser, and a test lane that runs the library against
+a real phone in CI.
 
 ## Hardware verification status {#hardware-verification-status}
 
@@ -67,9 +67,8 @@ run through the complete library on a phone yet, and no result exists for Window
 
 The `Coverage` CI job builds the library and test suites with `-DADBHID_COVERAGE=ON`
 (`--coverage -O0 -fprofile-update=atomic`), runs CTest, and checks `src/` with `gcovr`. The CI gate
-enforces a floor of **75% of lines** and **55% of branches** across `src/`
-(`--exclude-throw-branches --exclude-unreachable-branches`). These floors are placeholders chosen before the
-first CI run; they are to be raised to what the suites reach.
+enforces a floor of **84% of lines** and **72% of branches** across `src/`
+(`--exclude-throw-branches --exclude-unreachable-branches`), set just below what the suites reach.
 
 To reproduce the coverage report locally (requires GCC or Clang and `gcovr`):
 
@@ -82,12 +81,12 @@ gcovr --root . --object-directory build/coverage --filter 'src/' \
   --exclude-throw-branches --exclude-unreachable-branches \
   --txt build/coverage/coverage/coverage.txt \
   --html-details build/coverage/coverage/index.html \
-  --print-summary --fail-under-line 75 --fail-under-branch 55
+  --print-summary --fail-under-line 84 --fail-under-branch 72
 ```
 
 Uncovered lines are listed in [tests/README.md](../tests/README.md#coverage).
 
 ## Known platform differences {#known-platform-differences}
 
-None recorded. The library's tests run on the Linux, macOS and Windows CI runners (the agent test on Linux only);
-any difference found there is to be listed here and in [tests/README.md](../tests/README.md#known-platform-differences) with the test name.
+The library's tests run on the Linux, macOS and Windows CI runners (the agent test on Linux only). What is switched
+off on a platform is listed in [tests/README.md](../tests/README.md#known-platform-differences) with the test name.

@@ -205,7 +205,7 @@ class Device final {
     std::uint8_t agent_sdk() const noexcept { return agent_sdk_; }
 
   private:
-    Device() noexcept = default;
+    Device() = default; /* may throw: each event queue allocates */
     friend class Runtime;
 
     struct Status {
@@ -217,6 +217,11 @@ class Device final {
     struct Queue {
         std::deque<QueuedEvent> events;
         bool dropped{false};
+        // In place: constructing a new deque allocates, and the callers cannot throw.
+        void clear() noexcept {
+            events.clear();
+            dropped = false;
+        }
     };
 
     /* Reads what is ready (waiting up to timeout_ms for the first byte) and handles it. */

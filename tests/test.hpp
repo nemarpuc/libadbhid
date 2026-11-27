@@ -29,3 +29,7 @@ void test_spec_options();
 void test_raw_descriptor();
 void test_hid_layer();
 void test_sim_adb();
+void test_report_state();
+void test_neutral_close();
+void test_api_arguments();
+void test_lifecycle();

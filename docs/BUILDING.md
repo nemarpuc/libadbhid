@@ -65,7 +65,7 @@ Every project-specific CMake option is declared in `CMakeLists.txt`:
 | `ADBHID_BUILD_STATIC` | `ON` | Build the static archive (`adbhid_static` target: `libadbhid_static.a` or `adbhid_static.lib`). At least one of `ADBHID_BUILD_SHARED` or `ADBHID_BUILD_STATIC` must be `ON`. |
 | `ADBHID_BUILD_TESTS` | `OFF` | Build the unit, `sim`, agent and ABI verification executables and register CTest targets. Uses the placeholder agent unless `ADBHID_AGENT_DIR` is set. |
 | `ADBHID_BUILD_EXAMPLES` | `OFF` | Build the C and C++ example programs under `examples/` (into `<build>/examples/`; on Windows next to `adbhid.dll`). |
-| `ADBHID_BUILD_FUZZ` | `OFF` | Build the Clang libFuzzer target `adbhid_fuzz_descriptor`. Requires Clang and cannot be combined with `ADBHID_COVERAGE`. |
+| `ADBHID_BUILD_FUZZ` | `OFF` | Build the Clang libFuzzer targets `adbhid_fuzz_descriptor` and `adbhid_fuzz_wire`. Requires Clang and cannot be combined with `ADBHID_COVERAGE`. |
 | `ADBHID_SANITIZE` | `OFF` | Enable AddressSanitizer and UndefinedBehaviorSanitizer (`-fsanitize=address,undefined -fno-omit-frame-pointer`). GCC and Clang only: with MSVC the option adds no flag. Mutually exclusive with `ADBHID_TSAN` and `ADBHID_COVERAGE`. |
 | `ADBHID_TSAN` | `OFF` | Enable ThreadSanitizer (`-fsanitize=thread -fno-omit-frame-pointer`). Linux only, with GCC 12 or later or Clang. Mutually exclusive with `ADBHID_SANITIZE`, `ADBHID_COVERAGE`, and `ADBHID_BUILD_FUZZ`. |
 | `ADBHID_CHECK_SERIALIZATION` | `OFF` | Abort the process with the offending and active call names if two threads enter the same `adbhid_context` serialization domain concurrently (see [ARCHITECTURE.md](ARCHITECTURE.md#checking-the-serialization-rule)). |
@@ -173,8 +173,9 @@ cmake -S . -B build/fuzz -G Ninja \
   -DADBHID_BUILD_EXAMPLES=OFF \
   -DADBHID_BUILD_FUZZ=ON \
   -DADBHID_SANITIZE=ON
-cmake --build build/fuzz --target adbhid_fuzz_descriptor
+cmake --build build/fuzz --target adbhid_fuzz_descriptor adbhid_fuzz_wire
 ./build/fuzz/adbhid_fuzz_descriptor -runs=10000 -max_len=4096 -timeout=5
+./build/fuzz/adbhid_fuzz_wire -runs=10000 -max_len=4096 -timeout=5
 ```
 
 ## Using the installed package

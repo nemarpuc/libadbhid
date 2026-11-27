@@ -89,6 +89,18 @@ const char* completion_reason(const adbhid_result result) noexcept {
     }
 }
 
+adbhid_result unregistered_node_error(const adbhid_node* node) noexcept {
+    const bool gone = !node->device->transport->present();
+    const adbhid_result result = gone ? ADBHID_ERR_NO_DEVICE : ADBHID_ERR_BUSY;
+    set_error(
+        result, "node.registration",
+        gone ? "The device is gone."
+             : "The Node's registration is not on the phone: it is staged in a batch or its "
+               "last step failed. adbhid_device_batch_end or adbhid_device_commit applies it.");
+    adb::detail::set_error_node(node->node_id);
+    return result;
+}
+
 adbhid_result consume_completion(adbhid_node* node, const char* field) noexcept {
     const adbhid_result result =
         node->completion_result.exchange(ADBHID_OK, std::memory_order_acq_rel);

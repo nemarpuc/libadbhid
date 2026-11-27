@@ -493,7 +493,7 @@ jobs:
             --markdown build/cov/coverage/coverage.md \
             --cobertura build/cov/coverage/coverage.xml \
             --html-details build/cov/coverage/index.html \
-            --print-summary --fail-under-line 75 --fail-under-branch 55 || status=$?
+            --print-summary --fail-under-line 84 --fail-under-branch 72 || status=$?
           cat build/cov/coverage/coverage.md >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
@@ -506,7 +506,7 @@ jobs:
           if-no-files-found: warn
 
   fuzz-smoke:
-    name: libFuzzer builder/serializer/raw smoke
+    name: libFuzzer smoke
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -530,12 +530,14 @@ jobs:
 
       - name: Run bounded fuzz smoke
         run: |
-          cmake --build build/fuzz --target adbhid_fuzz_descriptor --parallel
-          ./build/fuzz/adbhid_fuzz_descriptor \
-            -runs=10000 \
-            -max_len=4096 \
-            -timeout=5 \
-            -print_final_stats=1
+          cmake --build build/fuzz --target adbhid_fuzz_descriptor adbhid_fuzz_wire --parallel
+          for target in descriptor wire; do
+            "./build/fuzz/adbhid_fuzz_$target" \
+              -runs=10000 \
+              -max_len=4096 \
+              -timeout=5 \
+              -print_final_stats=1
+          done
 
   hid-tools:
     name: hid-tools descriptor parse

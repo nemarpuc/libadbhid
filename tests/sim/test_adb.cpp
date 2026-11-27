@@ -535,8 +535,8 @@ void test_garbage_from_agent() {
     // A shell stdout packet holding a frame with a length of zero: the stream is lost.
     ADBHID_CHECK(s.server.push_raw_stdout({0U, 0U}));
     ADBHID_CHECK(s.pump_until([&] { return adbhid_device_latched_error(s.device) != ADBHID_OK; }));
-    ADBHID_CHECK(adbhid_device_latched_error(s.device) == ADBHID_ERR_NO_DEVICE ||
-                 adbhid_device_latched_error(s.device) == ADBHID_OK);
+    // The cause was read by the wait above; the Device stays lost.
+    ADBHID_CHECK(adbhid_device_latched_error(s.device) == ADBHID_ERR_NO_DEVICE);
     adbhid_spec_release(spec);
     ADBHID_CHECK(s.close() == ADBHID_OK);
 }

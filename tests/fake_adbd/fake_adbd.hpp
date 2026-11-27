@@ -72,6 +72,9 @@ struct PhoneConfig {
                                        * (0: never) */
 };
 
+/* True on the server's own threads, so a test that fails allocations can leave them alone. */
+bool on_server_thread() noexcept;
+
 class Server final {
   public:
     Server();

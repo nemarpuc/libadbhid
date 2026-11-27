@@ -42,6 +42,8 @@ namespace fake {
 
 namespace {
 
+thread_local bool t_server_thread = false;
+
 bool read_exact(socket_t s, std::uint8_t* out, std::size_t length) {
     std::size_t done = 0U;
     while (done < length) {
@@ -110,6 +112,8 @@ std::string cstring(const std::uint8_t* data, std::size_t capacity) {
 }
 
 } // namespace
+
+bool on_server_thread() noexcept { return t_server_thread; }
 
 struct Server::Impl {
     mutable std::mutex mutex;
@@ -562,6 +566,7 @@ bool Server::start() {
     }
     i.port = ntohs(address.sin_port);
     i.acceptor = std::thread([&i] {
+        t_server_thread = true;
         while (!i.stopping.load()) {
             const socket_t client = ::accept(i.listener, nullptr, nullptr);
             if (client == kBadSocket) {
@@ -570,6 +575,7 @@ bool Server::start() {
             const std::lock_guard<std::mutex> lock(i.mutex);
             i.open_sockets.push_back(client);
             i.workers.emplace_back([&i, client] {
+                t_server_thread = true;
                 i.serve(client);
                 shutdown_both(client);
             });

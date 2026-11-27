@@ -30,9 +30,9 @@ bool emit_usage_controls(DescriptorBuilder& builder, const adbhid_toggle_options
 
 adbhid_result create_usage_control_spec(const adbhid_toggle_options* options,
                                         adbhid_spec** out_spec) {
-    if (options == nullptr || !adb::detail::valid_struct(
-                                  options, options == nullptr ? 0U : options->struct_size,
-                                  static_cast<std::uint32_t>(sizeof(*options)), "toggle_options")) {
+    if (!adb::detail::valid_struct(options, options == nullptr ? 0U : options->struct_size,
+                                   static_cast<std::uint32_t>(sizeof(*options)),
+                                   "toggle_options")) {
         return ADBHID_ERR_PARAM;
     }
     if (options->reserved != 0U || options->reserved16 != 0U ||

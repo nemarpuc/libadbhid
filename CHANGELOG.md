@@ -29,6 +29,11 @@ This release breaks the ABI and the source API of 0.1.1.
 
 ### Fixed
 
+- A failed allocation ended the process: while opening a Device, or while a uhid device was created or destroyed, a `std::bad_alloc` left a `noexcept` function. The calls now return `ADBHID_ERR_INTERNAL`, or `ADBHID_ERR_NO_DEVICE` when the failure lost the connection.
+- An allocation or stream failure while the agent started was reported as `ADBHID_ERR_AGENT_EXEC`; it is now `ADBHID_ERR_INTERNAL` or `ADBHID_ERR_PROTOCOL`.
+- After a Device was lost to an error other than `ADBHID_ERR_NO_DEVICE`, a second `adbhid_device_latched_error` returned `ADBHID_OK`. It now returns `ADBHID_ERR_NO_DEVICE`.
+- `adbhid_node_open` succeeded on a device that was already gone, returning a Node whose reports failed with `ADBHID_ERR_BUSY` and advice to commit, which did nothing. It now returns `ADBHID_ERR_NO_DEVICE`, and so does a send on a Node that was staged when the device left.
+- A null options, placement or timeouts structure returned `ADBHID_ERR_PARAM` without recording it, so `adbhid_last_error` still described success. It now names the structure.
 - A Device whose connection closed is no longer polled. Its socket stayed readable, so the event thread spun on one
   CPU core until the Device was closed, and `adbhid_context_poll` returned at once.
 - The agent no longer sleeps without a limit when an `ASK` request's time passes between two of its steps; the

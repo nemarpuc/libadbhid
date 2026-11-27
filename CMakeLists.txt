@@ -542,11 +542,26 @@ if(ADBHID_BUILD_TESTS)
       tests/unit/test_raw_validator.cpp
       tests/unit/test_hid_layer.cpp
       tests/fake_adbd/fake_adbd.cpp
-      tests/sim/test_adb.cpp)
+      tests/sim/test_adb.cpp
+      tests/sim/test_report_state.cpp
+      tests/sim/test_neutral_close.cpp
+      tests/sim/test_api_arguments.cpp
+      tests/sim/test_lifecycle.cpp)
   # One executable, two layers: the unit suites need no connection, the sim suite drives the whole
   # library against the fake adb server.
   add_test(NAME adbhid.unit COMMAND adbhid_tests item_writer profiles spec_options raw_descriptor hid_layer)
-  add_test(NAME adbhid.sim COMMAND adbhid_tests sim_adb)
+  add_test(NAME adbhid.sim
+      COMMAND adbhid_tests sim_adb report_state neutral_close api_arguments lifecycle)
+
+  # Replaces the global operator new, so it is an executable of its own.
+  adbhid_test_executable(adbhid_sim_allocation_failure
+      tests/sim/test_allocation_failure.cpp
+      tests/fake_adbd/fake_adbd.cpp)
+  if(NOT MSVC AND NOT (APPLE AND ADBHID_SANITIZE))
+    # Not run with MSVC nor with the sanitizers on macOS, as in libaoahid; it still compiles
+    # there. See tests/README.md, "Known platform differences".
+    add_test(NAME adbhid.sim-allocation-failure COMMAND adbhid_sim_allocation_failure)
+  endif()
 
   add_executable(adbhid_export_descriptors tests/hidtools/export_descriptors.cpp)
   target_link_libraries(adbhid_export_descriptors PRIVATE adbhid::adbhid)
@@ -586,16 +601,19 @@ if(ADBHID_BUILD_EXAMPLES)
 endif()
 
 if(ADBHID_BUILD_FUZZ AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  add_executable(adbhid_fuzz_descriptor
-      tests/fuzz/fuzz_descriptor.cpp
-      $<TARGET_OBJECTS:adbhid_fuzz_objects>)
-  set_target_properties(adbhid_fuzz_descriptor PROPERTIES
-      CXX_STANDARD 20
-      CXX_STANDARD_REQUIRED YES
-      CXX_EXTENSIONS NO)
-  target_include_directories(adbhid_fuzz_descriptor PRIVATE include src proto)
-  target_compile_options(adbhid_fuzz_descriptor PRIVATE -fsanitize=fuzzer,address,undefined)
-  target_link_options(adbhid_fuzz_descriptor PRIVATE -fsanitize=fuzzer,address,undefined)
+  # adbhid_fuzz_descriptor and adbhid_fuzz_wire
+  foreach(name IN ITEMS descriptor wire)
+    add_executable(adbhid_fuzz_${name}
+        tests/fuzz/fuzz_${name}.cpp
+        $<TARGET_OBJECTS:adbhid_fuzz_objects>)
+    set_target_properties(adbhid_fuzz_${name} PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED YES
+        CXX_EXTENSIONS NO)
+    target_include_directories(adbhid_fuzz_${name} PRIVATE include src proto)
+    target_compile_options(adbhid_fuzz_${name} PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(adbhid_fuzz_${name} PRIVATE -fsanitize=fuzzer,address,undefined)
+  endforeach()
 endif()
 
 set(ADBHID_CMAKE_INSTALL_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/adbhid")

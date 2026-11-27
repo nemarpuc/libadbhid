@@ -19,6 +19,7 @@ using adb::detail::preflight_context;
 using adb::detail::report_id;
 using adb::detail::set_error;
 using adb::detail::timeout_is_set;
+using adb::detail::unregistered_node_error;
 
 extern "C" {
 
@@ -42,14 +43,8 @@ adbhid_result ADBHID_CALL adbhid_node_submit(adbhid_node* node,
     const adbhid_result deferred = preflight_context(node->device->context);
     if (deferred != ADBHID_OK)
         return deferred;
-    if (node->hid_id == 0U) {
-        set_error(
-            ADBHID_ERR_BUSY, "node.registration",
-            "The Node's registration is not on the phone: it is staged in a batch or its last "
-            "step failed. adbhid_device_batch_end or adbhid_device_commit applies it.");
-        adb::detail::set_error_node(node->node_id);
-        return ADBHID_ERR_BUSY;
-    }
+    if (node->hid_id == 0U)
+        return unregistered_node_error(node);
     if (node->transfer_inflight.exchange(true, std::memory_order_acq_rel)) {
         set_error(ADBHID_ERR_BUSY, "node.submit", "The node already has one report in flight.");
         return ADBHID_ERR_BUSY;
@@ -190,14 +185,8 @@ adbhid_result ADBHID_CALL adbhid_raw_submit(adbhid_node* node, const std::uint8_
     const adbhid_result deferred = preflight_context(node->device->context);
     if (deferred != ADBHID_OK)
         return deferred;
-    if (node->hid_id == 0U) {
-        set_error(
-            ADBHID_ERR_BUSY, "node.registration",
-            "The Node's registration is not on the phone: it is staged in a batch or its last "
-            "step failed. adbhid_device_batch_end or adbhid_device_commit applies it.");
-        adb::detail::set_error_node(node->node_id);
-        return ADBHID_ERR_BUSY;
-    }
+    if (node->hid_id == 0U)
+        return unregistered_node_error(node);
     if (node->transfer_inflight.exchange(true, std::memory_order_acq_rel)) {
         set_error(ADBHID_ERR_BUSY, "raw.submit", "The raw node already has one report in flight.");
         return ADBHID_ERR_BUSY;

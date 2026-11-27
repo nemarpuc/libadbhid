@@ -508,12 +508,9 @@ adbhid_result Device::open(Runtime* runtime, const Candidate& candidate, const D
         return result;
     }
     // 3. Start it and wait for its first frame.
-    std::unique_ptr<Device> device(new (std::nothrow) Device());
-    if (!device) {
-        record_error(ADBHID_ERR_INTERNAL);
-        return ADBHID_ERR_INTERNAL;
-    }
+    std::unique_ptr<Device> device;
     try {
+        device.reset(new Device());
         device->runtime_ = runtime;
         device->config_ = config;
         device->event_thread_ = config.event_mode == ADBHID_EVENT_INTERNAL_THREAD;
@@ -540,8 +537,14 @@ adbhid_result Device::open(Runtime* runtime, const Candidate& candidate, const D
                 break;
             }
             if (device->exited_ || !device->present_) {
-                record_error(ADBHID_ERR_AGENT_EXEC, device->exit_code_);
-                return ADBHID_ERR_AGENT_EXEC;
+                // A stream the library could not read is not a failure to start the agent.
+                const adbhid_result lost = device->latched_.result;
+                const adbhid_result failure =
+                    lost == ADBHID_ERR_INTERNAL || lost == ADBHID_ERR_PROTOCOL
+                        ? lost
+                        : ADBHID_ERR_AGENT_EXEC;
+                record_error(failure, device->exit_code_);
+                return failure;
             }
         }
         if (left_ms(deadline) == 0U) {
@@ -592,6 +595,10 @@ adbhid_result Device::latched_error(ErrorInfo* detail) noexcept {
     }
     if (error.result != ADBHID_ERR_NO_DEVICE) {
         latched_ = ErrorInfo{};
+        // What lost the device has been told once; from then on the device is simply gone.
+        if (!present_) {
+            latched_.result = ADBHID_ERR_NO_DEVICE;
+        }
     }
     return error.result;
 }
@@ -917,7 +924,7 @@ adbhid_result Device::register_hid(const std::uint16_t hid_id, const HidInfo& in
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         status_.valid = false;
-        queues_[node] = Queue{};
+        queues_[node].clear();
         // Named before the first frame: the phone may ask while the uhid device is created.
         node_hid_[node] = hid_id;
         node_info_[node] = info;
@@ -1119,7 +1126,7 @@ adbhid_result Device::unregister_hid(const std::uint16_t hid_id,
     }
     const std::lock_guard<std::mutex> lock(mutex_);
     node_hid_[node] = 0U;
-    queues_[node] = Queue{};
+    queues_[node].clear();
     if (error != 0U && error != static_cast<std::uint32_t>(ENOENT)) {
         record_error(ADBHID_ERR_STALL, static_cast<std::int32_t>(error), ADBHID_FRAME_DESTROY,
                      hid_id);

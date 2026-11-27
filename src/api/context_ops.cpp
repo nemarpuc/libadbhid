@@ -265,8 +265,7 @@ adbhid_result preflight_context(adbhid_context* context) noexcept {
 }
 
 adbhid_result validate_context_options(const adbhid_context_options* options) noexcept {
-    if (options == nullptr ||
-        !adb::detail::valid_struct(options, options->struct_size,
+    if (!adb::detail::valid_struct(options, options == nullptr ? 0U : options->struct_size,
                                    static_cast<std::uint32_t>(sizeof(*options)),
                                    "context_options")) {
         return ADBHID_ERR_PARAM;
@@ -299,9 +298,9 @@ adbhid_result validate_context_options(const adbhid_context_options* options) no
 
 adbhid_result prepare_device_options(const adbhid_device_options* options,
                                      adbhid_device_options* effective) noexcept {
-    if (options == nullptr || !adb::detail::valid_struct(
-                                  options, options->struct_size,
-                                  static_cast<std::uint32_t>(sizeof(*options)), "device_options")) {
+    if (!adb::detail::valid_struct(options, options == nullptr ? 0U : options->struct_size,
+                                   static_cast<std::uint32_t>(sizeof(*options)),
+                                   "device_options")) {
         return ADBHID_ERR_PARAM;
     }
     *effective = *options;
@@ -430,8 +429,7 @@ adbhid_result allocate_hid_id(adbhid_device* device, std::uint16_t* hid_id) noex
 }
 
 adbhid_result check_commit_timeouts(const adbhid_commit_timeouts* timeouts) noexcept {
-    if (timeouts == nullptr ||
-        !valid_struct(timeouts, timeouts->struct_size,
+    if (!valid_struct(timeouts, timeouts == nullptr ? 0U : timeouts->struct_size,
                       static_cast<std::uint32_t>(sizeof(*timeouts)), "commit_timeouts")) {
         return ADBHID_ERR_PARAM;
     }

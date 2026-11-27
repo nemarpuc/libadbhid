@@ -875,7 +875,7 @@ Reads the error a report or an event left on the Device.
 
 - `device`: the Device.
 
-**Ownership:** Clears the error it returns, except ADBHID_ERR_NO_DEVICE, which stays.
+**Ownership:** Clears the error it returns, except ADBHID_ERR_NO_DEVICE, which stays. A Device lost to another error (e.g. ADBHID_ERR_PROTOCOL) returns that one first, then NO_DEVICE.
 
 **Blocking:** None.
 
@@ -1153,7 +1153,7 @@ Opens a Node of spec at placement.
 
 **Threads:** Context domain; not from the log sink.
 
-**Returns:** ADBHID_OK; ADBHID_ERR_PARAM for a null argument, a wrong struct_size, a closing Device, an identity that differs from the registration's, or Nodes sharing a registration against the rules of adbhid_node_placement; ADBHID_ERR_UNSET_FIELD for a zero registration, bus or timeout, a missing name, or a nonzero reserved; ADBHID_ERR_UNSUPPORTED for a Spec that cannot be followed by another in a registration (docs/API.md "Shared registrations"); ADBHID_ERR_OVERFLOW when the Spec, the joined descriptor, a name, or the control rules exceed a limit, or no device or Node number is left; ADBHID_ERR_TIMEOUT when the agent did not answer or a report of another Node of the registration was still being written at the drain deadline; ADBHID_ERR_STALL when the agent refused (transport_status is its errno; EINVAL is a descriptor the kernel rejected). On any error there is no Node, and the registration is put back as it was.
+**Returns:** ADBHID_OK; ADBHID_ERR_PARAM for a null argument, a wrong struct_size, a closing Device, an identity that differs from the registration's, or Nodes sharing a registration against the rules of adbhid_node_placement; ADBHID_ERR_UNSET_FIELD for a zero registration, bus or timeout, a missing name, or a nonzero reserved; ADBHID_ERR_UNSUPPORTED for a Spec that cannot be followed by another in a registration (docs/API.md "Shared registrations"); ADBHID_ERR_OVERFLOW when the Spec, the joined descriptor, a name, or the control rules exceed a limit, or no device or Node number is left; ADBHID_ERR_TIMEOUT when the agent did not answer or a report of another Node of the registration was still being written at the drain deadline; ADBHID_ERR_STALL when the agent refused (transport_status is its errno; EINVAL is a descriptor the kernel rejected); ADBHID_ERR_NO_DEVICE once the device is gone. On any error there is no Node, and the registration is put back as it was.
 
 #### adbhid_node_close
 
