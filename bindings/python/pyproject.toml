@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "adbhid"
-version = "0.1.1"
+version = "0.1.2"
 description = "Explicit ctypes bindings for libadbhid"
 readme = "README.md"
 requires-python = ">=3.9"

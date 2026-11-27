@@ -6,7 +6,11 @@ is dated and states whether the release was verified on hardware.
 
 ## [Unreleased]
 
-This release breaks the ABI and the source API of 0.1.1.
+## [0.1.2] - 2026-11-27
+
+**Not hardware-verified.** This release was tested against the fake adb server and the agent against a stand-in for
+`/dev/uhid`, with no phone. It breaks the ABI and the source API of 0.1.1 (the library is below 1.0.0); the agent
+frame version is still 2.
 
 ### Changed
 

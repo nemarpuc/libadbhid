@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <PackageId>AdbHid</PackageId>
-    <Version>0.1.1</Version>
+    <Version>0.1.2</Version>
     <Authors>libadbhid contributors</Authors>
     <Copyright>Copyright (c) 2026 libadbhid contributors</Copyright>
     <Description>Literal P/Invoke declarations for libadbhid; requires a separately installed, version-matched native libadbhid shared library.</Description>

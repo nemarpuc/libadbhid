@@ -606,7 +606,7 @@ public static class Native
     public const uint ADBHID_SEND_TIMEOUT_MS = 500;
     public const uint ADBHID_VERSION_MAJOR = 0;
     public const uint ADBHID_VERSION_MINOR = 1;
-    public const uint ADBHID_VERSION_PATCH = 1;
+    public const uint ADBHID_VERSION_PATCH = 2;
     public const int ADBHID_OK = 0;
     public const int ADBHID_ERR_PARAM = 1;
     public const int ADBHID_ERR_UNSET_FIELD = 2;
@@ -738,7 +738,7 @@ public static class Native
             ["ADBHID_SEND_TIMEOUT_MS"] = 500,
             ["ADBHID_VERSION_MAJOR"] = 0,
             ["ADBHID_VERSION_MINOR"] = 1,
-            ["ADBHID_VERSION_PATCH"] = 1,
+            ["ADBHID_VERSION_PATCH"] = 2,
             ["ADBHID_OK"] = 0,
             ["ADBHID_ERR_PARAM"] = 1,
             ["ADBHID_ERR_UNSET_FIELD"] = 2,

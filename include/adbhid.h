@@ -90,7 +90,7 @@ extern "C" {
 
 #define ADBHID_VERSION_MAJOR 0
 #define ADBHID_VERSION_MINOR 1
-#define ADBHID_VERSION_PATCH 1
+#define ADBHID_VERSION_PATCH 2
 
 typedef struct adbhid_context adbhid_context;
 typedef struct adbhid_discovery adbhid_discovery;
