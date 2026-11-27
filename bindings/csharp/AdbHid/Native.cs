@@ -15,7 +15,7 @@ public enum Result : int
     Parameter = 1,
     UnsetField = 2,
     Unsupported = 3,
-    NoServer = 4,
+    Protocol = 4,
     Unauthorized = 6,
     Busy = 7,
     NoDevice = 8,
@@ -28,7 +28,7 @@ public enum Result : int
     NoUhid = 17,
     AgentExec = 18,
     AgentVersion = 19,
-    Protocol = 20,
+    NoServer = 20,
 }
 
 public enum EventMode : int { CallerPoll = 1, InternalThread = 2 }
@@ -607,7 +607,7 @@ public static class Native
     public const int ADBHID_ERR_PARAM = 1;
     public const int ADBHID_ERR_UNSET_FIELD = 2;
     public const int ADBHID_ERR_UNSUPPORTED = 3;
-    public const int ADBHID_ERR_NO_SERVER = 4;
+    public const int ADBHID_ERR_PROTOCOL = 4;
     public const int ADBHID_ERR_UNAUTHORIZED = 6;
     public const int ADBHID_ERR_BUSY = 7;
     public const int ADBHID_ERR_NO_DEVICE = 8;
@@ -620,7 +620,7 @@ public static class Native
     public const int ADBHID_ERR_NO_UHID = 17;
     public const int ADBHID_ERR_AGENT_EXEC = 18;
     public const int ADBHID_ERR_AGENT_VERSION = 19;
-    public const int ADBHID_ERR_PROTOCOL = 20;
+    public const int ADBHID_ERR_NO_SERVER = 20;
     public const int ADBHID_EVENT_CALLER_POLL = 1;
     public const int ADBHID_EVENT_INTERNAL_THREAD = 2;
     public const int ADBHID_LOG_DISABLED = 1;
@@ -741,7 +741,7 @@ public static class Native
             ["ADBHID_ERR_PARAM"] = 1,
             ["ADBHID_ERR_UNSET_FIELD"] = 2,
             ["ADBHID_ERR_UNSUPPORTED"] = 3,
-            ["ADBHID_ERR_NO_SERVER"] = 4,
+            ["ADBHID_ERR_PROTOCOL"] = 4,
             ["ADBHID_ERR_UNAUTHORIZED"] = 6,
             ["ADBHID_ERR_BUSY"] = 7,
             ["ADBHID_ERR_NO_DEVICE"] = 8,
@@ -754,7 +754,7 @@ public static class Native
             ["ADBHID_ERR_NO_UHID"] = 17,
             ["ADBHID_ERR_AGENT_EXEC"] = 18,
             ["ADBHID_ERR_AGENT_VERSION"] = 19,
-            ["ADBHID_ERR_PROTOCOL"] = 20,
+            ["ADBHID_ERR_NO_SERVER"] = 20,
             ["ADBHID_EVENT_CALLER_POLL"] = 1,
             ["ADBHID_EVENT_INTERNAL_THREAD"] = 2,
             ["ADBHID_LOG_DISABLED"] = 1,

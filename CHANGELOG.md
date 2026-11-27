@@ -6,6 +6,12 @@ is dated and states whether the release was verified on hardware.
 
 ## [Unreleased]
 
+This release breaks the ABI and the source API of 0.1.1.
+
+### Changed
+
+- `ADBHID_ERR_PROTOCOL` is 4, the number `MIMUSB_ERR_PROTOCOL` has; `ADBHID_ERR_NO_SERVER` is 20.
+
 ### Fixed
 
 - A Device whose connection closed is no longer polled. Its socket stayed readable, so the event thread spun on one

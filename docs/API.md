@@ -489,7 +489,7 @@ call on that Context.
 | `ADBHID_ERR_PARAM` | Invalid pointer, handle, struct size, or argument. |
 | `ADBHID_ERR_UNSET_FIELD` | A required field or timeout is zero, or a field has no valid value. |
 | `ADBHID_ERR_UNSUPPORTED` | Not supported by this profile, mode or phone (older than Android 7, or an ABI with no embedded agent). |
-| `ADBHID_ERR_NO_SERVER` | The adb server is not running or not reachable at the given address. |
+| `ADBHID_ERR_PROTOCOL` | The adb server or the agent sent something invalid. |
 | `ADBHID_ERR_UNAUTHORIZED` | The phone has not accepted this computer's adb key. |
 | `ADBHID_ERR_BUSY` | In use: a report in flight, a staged registration, an open batch. |
 | `ADBHID_ERR_NO_DEVICE` | The phone is gone or offline; sticky for the Device until it is closed. |
@@ -502,7 +502,7 @@ call on that Context.
 | `ADBHID_ERR_NO_UHID` | The agent cannot open `/dev/uhid` (`transport_status` is its errno). |
 | `ADBHID_ERR_AGENT_EXEC` | The agent could not be pushed or started on the phone. |
 | `ADBHID_ERR_AGENT_VERSION` | The agent speaks another frame version than this library. |
-| `ADBHID_ERR_PROTOCOL` | The adb server or the agent sent something invalid. |
+| `ADBHID_ERR_NO_SERVER` | The adb server is not running or not reachable at the given address. |
 
 No C++ exception crosses the C ABI. Allocation failures and unexpected
 exceptions are caught at the exported function, returned as

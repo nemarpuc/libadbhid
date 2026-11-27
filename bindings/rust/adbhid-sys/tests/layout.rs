@@ -22,7 +22,7 @@ fn rust_layout() -> BTreeMap<String, i64> {
     map.insert("ADBHID_ERR_PARAM".to_owned(), ADBHID_ERR_PARAM as i64);
     map.insert("ADBHID_ERR_UNSET_FIELD".to_owned(), ADBHID_ERR_UNSET_FIELD as i64);
     map.insert("ADBHID_ERR_UNSUPPORTED".to_owned(), ADBHID_ERR_UNSUPPORTED as i64);
-    map.insert("ADBHID_ERR_NO_SERVER".to_owned(), ADBHID_ERR_NO_SERVER as i64);
+    map.insert("ADBHID_ERR_PROTOCOL".to_owned(), ADBHID_ERR_PROTOCOL as i64);
     map.insert("ADBHID_ERR_UNAUTHORIZED".to_owned(), ADBHID_ERR_UNAUTHORIZED as i64);
     map.insert("ADBHID_ERR_BUSY".to_owned(), ADBHID_ERR_BUSY as i64);
     map.insert("ADBHID_ERR_NO_DEVICE".to_owned(), ADBHID_ERR_NO_DEVICE as i64);
@@ -35,7 +35,7 @@ fn rust_layout() -> BTreeMap<String, i64> {
     map.insert("ADBHID_ERR_NO_UHID".to_owned(), ADBHID_ERR_NO_UHID as i64);
     map.insert("ADBHID_ERR_AGENT_EXEC".to_owned(), ADBHID_ERR_AGENT_EXEC as i64);
     map.insert("ADBHID_ERR_AGENT_VERSION".to_owned(), ADBHID_ERR_AGENT_VERSION as i64);
-    map.insert("ADBHID_ERR_PROTOCOL".to_owned(), ADBHID_ERR_PROTOCOL as i64);
+    map.insert("ADBHID_ERR_NO_SERVER".to_owned(), ADBHID_ERR_NO_SERVER as i64);
     map.insert("ADBHID_EVENT_CALLER_POLL".to_owned(), ADBHID_EVENT_CALLER_POLL as i64);
     map.insert("ADBHID_EVENT_INTERNAL_THREAD".to_owned(), ADBHID_EVENT_INTERNAL_THREAD as i64);
     map.insert("ADBHID_LOG_DISABLED".to_owned(), ADBHID_LOG_DISABLED as i64);

@@ -99,14 +99,15 @@ typedef struct adbhid_node adbhid_node;
  * Every enumeration is an int32_t typedef with anonymous constants, so structure layout does not
  * depend on how a compiler sizes an enum. */
 
-/* A result libmimusb also has keeps the same number there. 5 is not used. */
+/* A result libaoahid or libmimusb also has keeps the same number there. 5, 11 and 12 are not
+ * used. */
 typedef int32_t adbhid_result;
 enum {
     ADBHID_OK = 0,
     ADBHID_ERR_PARAM = 1,        /* a null pointer, a bad value or a handle in the wrong state */
     ADBHID_ERR_UNSET_FIELD = 2,  /* a required field or timeout is zero */
     ADBHID_ERR_UNSUPPORTED = 3,  /* not possible with these arguments or this device */
-    ADBHID_ERR_NO_SERVER = 4,    /* the adb server is not running or not reachable */
+    ADBHID_ERR_PROTOCOL = 4,     /* the adb server or the agent sent something invalid */
     ADBHID_ERR_UNAUTHORIZED = 6, /* the device has not accepted this computer's adb key */
     ADBHID_ERR_BUSY = 7,         /* in use: a report in flight, a staged registration, ... */
     ADBHID_ERR_NO_DEVICE = 8,    /* the device is gone; this stays until it is closed */
@@ -119,7 +120,7 @@ enum {
     ADBHID_ERR_NO_UHID = 17,       /* the agent cannot open /dev/uhid (transport_status is errno) */
     ADBHID_ERR_AGENT_EXEC = 18,    /* the agent could not be pushed or started on the device */
     ADBHID_ERR_AGENT_VERSION = 19, /* the agent speaks another frame version */
-    ADBHID_ERR_PROTOCOL = 20       /* the adb server or the agent sent something invalid */
+    ADBHID_ERR_NO_SERVER = 20      /* the adb server is not running or not reachable */
 };
 
 typedef int32_t adbhid_event_mode;
